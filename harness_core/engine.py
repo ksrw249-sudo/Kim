@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS units (
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
   unit_id TEXT NOT NULL REFERENCES units(id), title TEXT NOT NULL, assignee TEXT,
-  state TEXT NOT NULL, reason TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+  state TEXT NOT NULL, reason TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  group_name TEXT);
 CREATE TABLE IF NOT EXISTS evidence (
   id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
   kind TEXT NOT NULL, actor TEXT NOT NULL, run_id TEXT, exit_code INTEGER,
@@ -58,6 +59,12 @@ def _canon(obj):
     return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def lane_group(lane_id):
+    """The shared name a lane starts with: `central-morning-0800` -> `central`."""
+    head, sep, _ = str(lane_id).partition("-")
+    return head if sep and head else None
+
+
 def _event_hash(prev, at, actor, kind, payload):
     return hashlib.sha256("|".join((prev, at, actor, kind, payload)).encode("utf-8")).hexdigest()
 
@@ -70,6 +77,10 @@ class Harness:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.executescript(SCHEMA)
+        # v0.2 databases have no group column; adding it changes no existing row.
+        if "group_name" not in {r["name"] for r in self.db.execute("PRAGMA table_info(tasks)")}:
+            self.db.execute("ALTER TABLE tasks ADD COLUMN group_name TEXT")
+            self.db.commit()
         self._clock = clock or (lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
 
     def close(self):
@@ -111,7 +122,7 @@ class Harness:
             elif e["kind"] == "task.add":
                 tasks[p["id"]] = {"id": p["id"], "key": p["key"], "unit_id": p["unit"], "title": p["title"],
                                   "assignee": p.get("assignee"), "state": p["state"], "reason": p["reason"], "created_at": e["at"],
-                                  "updated_at": e["at"]}
+                                  "updated_at": e["at"], "group_name": p.get("group")}
             elif e["kind"] == "task.move":
                 t = tasks.get(p["task"])
                 if t is None or t["state"] != p["from"]:
@@ -122,6 +133,11 @@ class Harness:
                 if t is None:
                     return [f"event {e['id']}: assign for a task the log does not show"]
                 t.update(assignee=p["to"], updated_at=e["at"])
+            elif e["kind"] == "task.group":
+                t = tasks.get(p["task"])
+                if t is None or t["group_name"] != p["from"]:
+                    return [f"event {e['id']}: group change the log does not show"]
+                t.update(group_name=p["to"], updated_at=e["at"])
             elif e["kind"] == "evidence.add":
                 evidence[p["id"]] = {"id": p["id"], "task_id": p["task"], "kind": p["kind"], "actor": e["actor"],
                                      **{k: p[k] for k in _EVIDENCE_FIELDS}, "created_at": e["at"]}
@@ -173,7 +189,7 @@ class Harness:
         return [dict(r) for r in self.db.execute("SELECT * FROM units ORDER BY id")]
 
     # ---------- tasks ----------
-    def add_task(self, unit_id, key, title, actor, state=S.PREPARED, reason=None, assignee=None):
+    def add_task(self, unit_id, key, title, actor, state=S.PREPARED, reason=None, assignee=None, group=None):
         if state not in (S.PREPARED, S.UNKNOWN):
             raise HarnessError("new tasks start as PREPARED or UNKNOWN")
         if state == S.UNKNOWN and not reason:
@@ -185,10 +201,13 @@ class Harness:
         at = self._clock()
         with self.db:
             cur = self.db.execute(
-                "INSERT INTO tasks (key, unit_id, title, assignee, state, reason, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?)", (key, unit_id, title, assignee, state, reason, at, at))
-            self._log(actor, "task.add", {"id": cur.lastrowid, "key": key, "unit": unit_id, "title": title,
-                                          "assignee": assignee, "state": state, "reason": reason}, at=at)
+                "INSERT INTO tasks (key, unit_id, title, assignee, state, reason, created_at, updated_at, group_name) "
+                "VALUES (?,?,?,?,?,?,?,?,?)", (key, unit_id, title, assignee, state, reason, at, at, group))
+            payload = {"id": cur.lastrowid, "key": key, "unit": unit_id, "title": title,
+                       "assignee": assignee, "state": state, "reason": reason}
+            if group is not None:
+                payload["group"] = group
+            self._log(actor, "task.add", payload, at=at)
         return cur.lastrowid
 
     def assign(self, task_id, assignee, actor):
@@ -198,6 +217,52 @@ class Harness:
             self.db.execute("UPDATE tasks SET assignee = ?, updated_at = ? WHERE id = ?", (assignee, at, task_id))
             self._log(actor, "task.assign", {"task": task_id, "from": t["assignee"], "to": assignee}, at=at)
         return {"task": task_id, "from": t["assignee"], "to": assignee}
+
+    def assign_many(self, task_ids, assignee, actor):
+        """Assign several tasks in one transaction; an unknown id changes nothing."""
+        rows = [self.task(i) for i in task_ids]
+        at, out = self._clock(), []
+        with self.db:
+            for t in rows:
+                self.db.execute("UPDATE tasks SET assignee = ?, updated_at = ? WHERE id = ?", (assignee, at, t["id"]))
+                self._log(actor, "task.assign", {"task": t["id"], "from": t["assignee"], "to": assignee}, at=at)
+                out.append({"task": t["id"], "from": t["assignee"], "to": assignee})
+        return out
+
+    def set_group(self, task_ids, group, actor):
+        """Put several tasks into one group (None removes them); an unknown id changes nothing."""
+        if group is not None and not str(group).strip():
+            raise HarnessError("group name is empty")
+        rows = [self.task(i) for i in task_ids]
+        at, out = self._clock(), []
+        with self.db:
+            for t in rows:
+                if t["group_name"] == group:
+                    continue
+                self.db.execute("UPDATE tasks SET group_name = ?, updated_at = ? WHERE id = ?", (group, at, t["id"]))
+                self._log(actor, "task.group", {"task": t["id"], "from": t["group_name"], "to": group}, at=at)
+                out.append({"task": t["id"], "from": t["group_name"], "to": group})
+        return {"changed": out, "unchanged": len(rows) - len(out)}
+
+    def group_lanes_by_name(self, actor):
+        """Group lane tasks that share a name: `lane:central-x` and `lane:central-y` go to `central`.
+
+        Only lanes without a group are touched, so a group set by hand is kept.
+        """
+        by_name = {}
+        for t in self.tasks():
+            name = lane_group(t["key"][5:]) if t["key"].startswith("lane:") else None
+            if name and t["group_name"] is None:
+                by_name.setdefault(name, []).append(t["id"])
+        if not by_name:
+            return {"groups": {}}
+        at = self._clock()
+        with self.db:
+            for name, ids in by_name.items():
+                for i in ids:
+                    self.db.execute("UPDATE tasks SET group_name = ?, updated_at = ? WHERE id = ?", (name, at, i))
+                    self._log(actor, "task.group", {"task": i, "from": None, "to": name}, at=at)
+        return {"groups": {name: len(ids) for name, ids in sorted(by_name.items())}}
 
     def import_tasks(self, items, actor):
         """Add many tasks at once. Everything is checked first; existing keys are skipped."""
@@ -220,7 +285,7 @@ class Harness:
         if errors:
             raise HarnessError("nothing imported; " + "; ".join(errors))
         added = [self.add_task(it["unit"], it["key"], it["title"], actor, state=it.get("state", S.PREPARED),
-                               reason=it.get("reason"), assignee=it.get("assignee"))
+                               reason=it.get("reason"), assignee=it.get("assignee"), group=it.get("group"))
                  for it in items if it["key"] not in existing]
         return {"added": len(added), "skipped_existing": len(items) - len(added)}
 
@@ -230,7 +295,7 @@ class Harness:
             raise HarnessError(f"no task {task_id}")
         return dict(r)
 
-    def tasks(self, unit_id=None, state=None, assignee=None):
+    def tasks(self, unit_id=None, state=None, assignee=None, group=None):
         q, args = "SELECT * FROM tasks WHERE 1=1", []
         if unit_id:
             q += " AND unit_id = ?"; args.append(unit_id)
@@ -238,6 +303,8 @@ class Harness:
             q += " AND state = ?"; args.append(state)
         if assignee:
             q += " AND assignee = ?"; args.append(assignee)
+        if group:
+            q += " AND group_name = ?"; args.append(group)
         return [dict(r) for r in self.db.execute(q + " ORDER BY id", args)]
 
     # ---------- evidence ----------
@@ -387,6 +454,13 @@ class Harness:
                 totals[s] += n
         by_assignee = {r["a"] or "UNASSIGNED": r["n"] for r in self.db.execute(
             "SELECT assignee a, COUNT(*) n FROM tasks GROUP BY assignee")}
+        by_group = {}
+        for r in self.db.execute("SELECT group_name g, assignee a, COUNT(*) n FROM tasks "
+                                 "WHERE group_name IS NOT NULL GROUP BY group_name, assignee"):
+            g = by_group.setdefault(r["g"], {"tasks": 0, "by_assignee": {}})
+            g["tasks"] += r["n"]
+            g["by_assignee"][r["a"] or "UNASSIGNED"] = r["n"]
         return {"mode": self.get_meta("mode"), "units": len(self.units()), "tasks": sum(totals.values()),
-                "by_state": totals, "by_unit": by_unit, "by_assignee": by_assignee, "audit": self.audit_verify(),
+                "by_state": totals, "by_unit": by_unit, "by_assignee": by_assignee, "by_group": by_group,
+                "audit": self.audit_verify(),
                 "live_check_performed": False}

@@ -6,4 +6,4 @@
 - `docs/HARNESS_ROLES_KO.md` — 역할 헌장 (헤드: Claude)
 - `.claude/skills/` — HARNESS 작업 스킬과 Trendcore 후보 목록(연구 전용)
 
-실제 사업 데이터와 스냅샷은 저장소에 넣지 않습니다(`.gitignore`의 `local/` 등).
+실제 사업 데이터와 스냅샷은 이 공개 저장소에 넣지 않습니다(`.gitignore`의 `local/` 등). 실제 데이터는 비공개 저장소 `Kim-data`에 있습니다.

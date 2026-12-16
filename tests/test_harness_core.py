@@ -127,6 +127,62 @@ class AssignAndImport(Base):
         self.assertIn("tasks 3 differs from the event log", self.h.audit_verify()["mismatches"])
 
 
+class Groups(Base):
+    LANES = [
+        {"unit": "U01", "key": "lane:central-a", "title": "A", "state": "UNKNOWN", "reason": "r"},
+        {"unit": "U01", "key": "lane:central-b", "title": "B", "state": "UNKNOWN", "reason": "r"},
+        {"unit": "U01", "key": "lane:lotto-a", "title": "C", "state": "UNKNOWN", "reason": "r"},
+        {"unit": "U01", "key": "plain-task", "title": "D"},
+    ]
+
+    def test_group_lanes_by_name_only(self):
+        self.h.import_tasks(self.LANES, "master")
+        self.assertEqual(self.h.group_lanes_by_name("master"), {"groups": {"central": 2, "lotto": 1}})
+        self.assertEqual([t["key"] for t in self.h.tasks(group="central")], ["lane:central-a", "lane:central-b"])
+        self.assertIsNone(self.h.task(4)["group_name"])
+        self.assertEqual(self.h.group_lanes_by_name("master"), {"groups": {}})
+        self.assertTrue(self.h.audit_verify()["ok"])
+
+    def test_hand_set_group_is_kept_and_replayed(self):
+        self.h.import_tasks(self.LANES, "master")
+        r = self.h.set_group([3, 4], "special", "master")
+        self.assertEqual(len(r["changed"]), 2)
+        self.assertEqual(self.h.group_lanes_by_name("master"), {"groups": {"central": 2}})
+        self.assertEqual(self.h.task(3)["group_name"], "special")
+        self.assertEqual(self.h.set_group([3], "special", "master")["unchanged"], 1)
+        self.h.set_group([4], None, "master")
+        self.assertIsNone(self.h.task(4)["group_name"])
+        self.assertEqual(self.h.status()["by_group"],
+                         {"central": {"tasks": 2, "by_assignee": {"UNASSIGNED": 2}},
+                          "special": {"tasks": 1, "by_assignee": {"UNASSIGNED": 1}}})
+        self.assertTrue(self.h.audit_verify()["ok"])
+        con = sqlite3.connect(self.dir / "h.sqlite3")
+        con.execute("UPDATE tasks SET group_name = 'lotto' WHERE id = 3"); con.commit(); con.close()
+        self.assertIn("tasks 3 differs from the event log", self.h.audit_verify()["mismatches"])
+
+    def test_bulk_assign_and_group_are_all_or_nothing(self):
+        self.h.import_tasks(self.LANES, "master")
+        for call in (lambda: self.h.assign_many([1, 99], "GPT", "master"),
+                     lambda: self.h.set_group([1, 99], "g", "master")):
+            with self.assertRaises(HarnessError):
+                call()
+        self.assertEqual({(t["assignee"], t["group_name"]) for t in self.h.tasks()}, {(None, None)})
+        with self.assertRaises(HarnessError):
+            self.h.set_group([1], "  ", "master")
+        self.assertEqual(len(self.h.assign_many([1, 2], "GPT", "master")), 2)
+        self.assertEqual([t["id"] for t in self.h.tasks(assignee="GPT")], [1, 2])
+
+    def test_v02_database_is_upgraded_without_audit_break(self):
+        self.h.import_tasks(self.LANES, "master")
+        self.h.close()
+        con = sqlite3.connect(self.dir / "h.sqlite3")
+        con.execute("ALTER TABLE tasks DROP COLUMN group_name"); con.commit(); con.close()
+        self.h = Harness(self.dir / "h.sqlite3")
+        self.assertTrue(self.h.audit_verify()["ok"])
+        self.h.group_lanes_by_name("master")
+        self.assertTrue(self.h.audit_verify()["ok"])
+
+
 class Evidence(Base):
     def test_live_needs_run_id_and_exit_code(self):
         t = self.h.add_task("U02", "k1", "t", "master")
@@ -306,6 +362,7 @@ class Snapshot(unittest.TestCase):
         self.assertEqual((r["units"], r["lanes_added"]), (3, 2))
         self.assertEqual({t["state"] for t in self.h.tasks()}, {"UNKNOWN"})
         self.assertEqual({t["unit_id"] for t in self.h.tasks()}, {"H01"})
+        self.assertTrue(all(t["group_name"] for t in self.h.tasks()))
         again = import_snapshot(self.h, make_fake_snapshot(self.base / "x"), "master", with_lanes=True)
         self.assertEqual(again["lanes_added"], 0)
 
@@ -336,6 +393,11 @@ class Cli(unittest.TestCase):
                 self.assertEqual(run(["--db", db, "task", "add", "--unit", "U02", "--key", "k", "--title", "t"]), 0)
                 self.assertEqual(run(["--db", db, "move", "--task", "1", "--to", "VERIFIED"]), 2)
                 self.assertEqual(run(["--db", db, "check-action", "--task", "1", "--tags", "paid"]), 0)
+                self.assertEqual(run(["--db", db, "task", "add", "--unit", "U02", "--key", "lane:x-1", "--title", "t"]), 0)
+                self.assertEqual(run(["--db", db, "task", "group-lanes"]), 0)
+                self.assertEqual(run(["--db", db, "task", "assign", "1", "2", "--to", "GPT"]), 0)
+                self.assertEqual(run(["--db", db, "task", "group", "1", "--to", "misc"]), 0)
+                self.assertEqual(run(["--db", db, "task", "assign", "1", "99", "--to", "DOT"]), 2)
                 self.assertEqual(run(["--db", db, "audit"]), 0)
             self.assertIn("not an allowed transition", out.getvalue())
 

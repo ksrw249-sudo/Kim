@@ -1,4 +1,4 @@
-# HARNESS 중앙 관제 엔진 (H01) v0.2
+# HARNESS 중앙 관제 엔진 (H01) v0.3
 
 하네스 운영 규칙을 코드로 지키게 하는 중앙 관제 엔진입니다. 업무(task)의 상태, 증거, 승인, 릴리스 조건을 한 곳에서 관리합니다.
 
@@ -64,6 +64,10 @@ python -m harness_core --db local\demo.sqlite3 import-registry examples\registry
 # 2. 업무 등록과 진행 (--assignee: USER, MASTER, GPT, DOT, PICKLE 등. docs/HARNESS_ROLES_KO.md 참고)
 python -m harness_core import-tasks local\tasks.json          # 여러 업무 한 번에 (이미 있는 키는 건너뜀)
 python -m harness_core task list --assignee DOT
+python -m harness_core task group-lanes                        # lane을 같은 이름끼리 묶음 (lane:central-* -> central)
+python -m harness_core task list --group central
+python -m harness_core task group 30 31 --to commerce          # 직접 묶기 (--clear 로 해제)
+python -m harness_core task assign 1 2 3 --to GPT              # 여러 개 한 번에 배정 (하나라도 없는 번호면 아무것도 안 바뀜)
 python -m harness_core task add --unit H01 --key example-1 --title "예시 업무 1" --assignee MASTER   # 출력된 task 번호를 아래에 사용
 python -m harness_core --actor dot evidence --task 23 --kind synthetic --exit-code 0 --note "unittest 12/12"
 python -m harness_core --actor dot move --task 23 --to TESTED_SYNTHETIC
@@ -82,7 +86,7 @@ python -m harness_core check-action --task 23 --tags paid,publish
 python -m harness_core audit
 ```
 
-DB 위치는 `--db` 또는 환경 변수 `HARNESS_DB`로 바꿀 수 있습니다.
+DB 위치는 `--db` 또는 환경 변수 `HARNESS_DB`로 바꿀 수 있습니다. 실제 운영 DB는 비공개 저장소 `Kim-data`의 `db/harness.sqlite3`입니다.
 
 ## 테스트
 

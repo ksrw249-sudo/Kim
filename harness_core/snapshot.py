@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 from . import states as S
-from .engine import HarnessError
+from .engine import HarnessError, lane_group
 
 OPERATING = "config/operating_rules.json"
 REGISTRY = "originals/HARNESS_BUSINESS_INTEGRATION_V3_20261216.json"
@@ -92,6 +92,7 @@ def import_snapshot(harness, source, actor, with_lanes=False):
                 continue
             # Reported states are not treated as verified: lanes enter as UNKNOWN.
             harness.add_task(central, key, lane.get("task") or lane["lane_id"], actor, state=S.UNKNOWN,
-                             reason=f"imported; reported state {lane.get('state')!r} not independently verified")
+                             reason=f"imported; reported state {lane.get('state')!r} not independently verified",
+                             group=lane_group(lane["lane_id"]))
             lanes_added += 1
     return {"manifest": check, "units": len(registry["units"]), "lanes_added": lanes_added}

@@ -37,10 +37,16 @@ def build_parser():
     t = sub.add_parser("task", help="task commands")
     ts = t.add_subparsers(dest="sub", required=True)
     a = ts.add_parser("add"); a.add_argument("--unit", required=True); a.add_argument("--key", required=True)
-    a.add_argument("--title", required=True); a.add_argument("--assignee")
+    a.add_argument("--title", required=True); a.add_argument("--assignee"); a.add_argument("--group")
     ls = ts.add_parser("list"); ls.add_argument("--unit"); ls.add_argument("--state", choices=STATES)
-    ls.add_argument("--assignee")
-    asg = ts.add_parser("assign"); asg.add_argument("id", type=int); asg.add_argument("--to", required=True)
+    ls.add_argument("--assignee"); ls.add_argument("--group")
+    asg = ts.add_parser("assign", help="assign one or more tasks")
+    asg.add_argument("id", type=int, nargs="+"); asg.add_argument("--to", required=True)
+    gr = ts.add_parser("group", help="put one or more tasks in a group")
+    gr.add_argument("id", type=int, nargs="+")
+    grx = gr.add_mutually_exclusive_group(required=True)
+    grx.add_argument("--to"); grx.add_argument("--clear", action="store_true", help="remove from any group")
+    ts.add_parser("group-lanes", help="group lanes that share a name (lane:central-* -> central)")
     sh = ts.add_parser("show"); sh.add_argument("id", type=int)
 
     e = sub.add_parser("evidence", help="record evidence for a task (files are hashed, not copied)")
@@ -89,11 +95,16 @@ def run(argv=None):
                 _out(h.import_tasks(json.load(f), args.actor))
         elif args.cmd == "task":
             if args.sub == "add":
-                _out({"task": h.add_task(args.unit, args.key, args.title, args.actor, assignee=args.assignee)})
+                _out({"task": h.add_task(args.unit, args.key, args.title, args.actor, assignee=args.assignee,
+                                         group=args.group)})
             elif args.sub == "list":
-                _out(h.tasks(args.unit, args.state, args.assignee))
+                _out(h.tasks(args.unit, args.state, args.assignee, args.group))
             elif args.sub == "assign":
-                _out(h.assign(args.id, args.to, args.actor))
+                _out(h.assign_many(args.id, args.to, args.actor))
+            elif args.sub == "group":
+                _out(h.set_group(args.id, None if args.clear else args.to, args.actor))
+            elif args.sub == "group-lanes":
+                _out(h.group_lanes_by_name(args.actor))
             else:
                 _out({"task": h.task(args.id), "evidence": h.evidence(args.id, include_superseded=True),
                       "approvals": h.approvals(args.id)})

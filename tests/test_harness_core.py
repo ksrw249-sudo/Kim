@@ -11,6 +11,7 @@ from pathlib import Path
 
 from harness_core import Harness, HarnessError
 from harness_core.cli import run
+from harness_core.dashboard import collect, render_html
 from harness_core.snapshot import import_snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -181,6 +182,70 @@ class Groups(Base):
         self.assertTrue(self.h.audit_verify()["ok"])
         self.h.group_lanes_by_name("master")
         self.assertTrue(self.h.audit_verify()["ok"])
+
+
+class Dashboard(Base):
+    EVIL = '</script><script>alert(1)</script><img src=x onerror=alert(2)>'
+
+    def _data_from_html(self, html):
+        start = html.index('<script type="application/json" id="harness-data">') + len('<script type="application/json" id="harness-data">')
+        return json.loads(html[start:html.index("</script>", start)])
+
+    def test_collect_counts_evidence_gates_and_events(self):
+        a = self.h.add_task("U01", "a", "A", "master", assignee="GPT", group="g1")
+        self.h.add_task("U02", "b", "B", "master")
+        self.h.add_evidence(a, "synthetic", "dot", exit_code=0)
+        self.run_live(a)
+        d = collect(self.h, generated_at="2026-12-16T00:00:00+00:00")
+        t = {x["key"]: x for x in d["tasks"]}
+        self.assertEqual((t["a"]["evidence"], t["a"]["group"], t["a"]["assignee"]), (2, "g1", "GPT"))
+        self.assertGreaterEqual(t["a"]["gates_ok"], 1)
+        self.assertEqual((t["b"]["evidence"], t["b"]["gates_ok"], t["b"]["release_ready"]), (0, 0, False))
+        self.assertTrue(d["audit"]["ok"])
+        self.assertFalse(d["live_check_performed"])
+        self.assertEqual(d["events"][0]["kind"], "evidence.add")
+        self.assertEqual(len(d["gates"]), 7)
+
+    def test_html_cannot_be_broken_by_task_text_and_loads_nothing(self):
+        self.h.add_task("U01", "evil", self.EVIL, "master", assignee="<b>x</b>")
+        html = render_html(collect(self.h))
+        self.assertNotIn("<script>alert", html)
+        self.assertNotIn("<img src=x", html)
+        self.assertEqual(html.count("</script>"), 2)
+        self.assertIn("default-src 'none'", html)
+        self.assertNotRegex(html, r"(src|href)\s*=\s*[\"']?https?:")
+        self.assertEqual(self._data_from_html(html)["tasks"][0]["title"], self.EVIL)
+
+    def test_cli_dashboard_is_read_only(self):
+        self.h.add_task("U01", "a", "A", "master")
+        self.h.close()
+        db = self.dir / "h.sqlite3"
+        before = hashlib.sha256(db.read_bytes()).hexdigest()
+        out = self.dir / "out" / "dash.html"
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(run(["--db", str(db), "dashboard", "--out", str(out)]), 0)
+        self.assertEqual(hashlib.sha256(db.read_bytes()).hexdigest(), before)
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["h.sqlite3", "out"])
+        self.assertEqual(self._data_from_html(out.read_text(encoding="utf-8"))["tasks"][0]["key"], "a")
+        self.h = Harness(db)
+
+    def test_cli_dashboard_refuses_missing_or_old_database(self):
+        self.h.close()
+        missing = self.dir / "none" / "x.sqlite3"
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(run(["--db", str(missing), "dashboard", "--out", str(self.dir / "d.html")]), 2)
+        self.assertFalse(missing.parent.exists())
+        db = self.dir / "h.sqlite3"
+        con = sqlite3.connect(db)
+        con.execute("ALTER TABLE tasks DROP COLUMN group_name"); con.commit(); con.close()
+        before = db.read_bytes()
+        with redirect_stdout(buf):
+            self.assertEqual(run(["--db", str(db), "dashboard", "--out", str(self.dir / "d.html")]), 2)
+        self.assertEqual(db.read_bytes(), before)
+        self.assertIn("not a HARNESS v0.3 database", buf.getvalue())
+        self.assertFalse((self.dir / "d.html").exists())
+        self.h = Harness(db)
 
 
 class Evidence(Base):

@@ -70,17 +70,31 @@ def _event_hash(prev, at, actor, kind, payload):
 
 
 class Harness:
-    def __init__(self, db_path, clock=None):
+    def __init__(self, db_path, clock=None, readonly=False):
+        """Open (or create) the database. With readonly=True nothing is created or changed."""
         self.path = Path(db_path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(self.path)
+        self.readonly = readonly
+        if readonly:
+            if not self.path.is_file():
+                raise HarnessError(f"no database at {self.path}")
+            self.db = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True)
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.db = sqlite3.connect(self.path)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
-        self.db.executescript(SCHEMA)
-        # v0.2 databases have no group column; adding it changes no existing row.
-        if "group_name" not in {r["name"] for r in self.db.execute("PRAGMA table_info(tasks)")}:
-            self.db.execute("ALTER TABLE tasks ADD COLUMN group_name TEXT")
-            self.db.commit()
+        columns = {r["name"] for r in self.db.execute("PRAGMA table_info(tasks)")}
+        if readonly:
+            if "group_name" not in columns:
+                self.db.close()
+                raise HarnessError("not a HARNESS v0.3 database; open it once without read-only "
+                                   "(for example with `status`) to create or upgrade it")
+        else:
+            self.db.executescript(SCHEMA)
+            # v0.2 databases have no group column; adding it changes no existing row.
+            if columns and "group_name" not in columns:
+                self.db.execute("ALTER TABLE tasks ADD COLUMN group_name TEXT")
+                self.db.commit()
         self._clock = clock or (lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
 
     def close(self):

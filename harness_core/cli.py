@@ -7,8 +7,10 @@ out of the repository).
 import argparse
 import json
 import os
+import sqlite3
 import sys
 
+from .dashboard import write_dashboard
 from .engine import Harness, HarnessError
 from .snapshot import import_snapshot
 from .states import STATES
@@ -73,13 +75,20 @@ def build_parser():
     c.add_argument("--tags", required=True, help="comma separated, e.g. paid,publish")
 
     sub.add_parser("status", help="summary by state and unit")
+    dash = sub.add_parser("dashboard", help="write the read-only HTML control dashboard")
+    dash.add_argument("--out", default="local/dashboard.html", help="output HTML file")
     sub.add_parser("audit", help="verify the hash-chained event log")
     return p
 
 
 def run(argv=None):
     args = build_parser().parse_args(argv)
-    h = Harness(args.db)
+    try:
+        # The dashboard only reads: open the database read-only so it cannot change anything.
+        h = Harness(args.db, readonly=args.cmd == "dashboard")
+    except (HarnessError, OSError, sqlite3.Error) as exc:
+        _out({"ok": False, "error": type(exc).__name__, "message": str(exc)})
+        return 2
     try:
         if args.cmd == "init":
             _out({"db": str(h.path), "ok": True})
@@ -122,12 +131,14 @@ def run(argv=None):
             _out(h.check_action(args.task, [t.strip() for t in args.tags.split(",") if t.strip()]))
         elif args.cmd == "status":
             _out(h.status())
+        elif args.cmd == "dashboard":
+            _out(write_dashboard(h, args.out))
         elif args.cmd == "audit":
             res = h.audit_verify()
             _out(res)
             return 0 if res["ok"] else 1
         return 0
-    except (HarnessError, OSError, ValueError, KeyError) as exc:
+    except (HarnessError, OSError, ValueError, KeyError, sqlite3.Error) as exc:
         _out({"ok": False, "error": type(exc).__name__, "message": str(exc)})
         return 2
     finally:

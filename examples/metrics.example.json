@@ -1,0 +1,39 @@
+[
+ {
+  "unit": "U01",
+  "key": "posts_published",
+  "name": "발행 글",
+  "measure": "건",
+  "kind": "count",
+  "direction": "up",
+  "aggregation": "flow"
+ },
+ {
+  "unit": "U01",
+  "key": "followers",
+  "name": "팔로워",
+  "measure": "명",
+  "kind": "count",
+  "direction": "up",
+  "aggregation": "snapshot"
+ },
+ {
+  "unit": "U02",
+  "key": "revenue_krw",
+  "name": "매출",
+  "measure": "원",
+  "kind": "money",
+  "direction": "up",
+  "aggregation": "flow"
+ },
+ {
+  "unit": "U02",
+  "key": "cost_krw",
+  "name": "지출",
+  "measure": "원",
+  "kind": "money",
+  "direction": "down",
+  "aggregation": "flow",
+  "note": "추가 지출 0원 원칙: 0원 초과 기록은 관제판에 경고"
+ }
+]

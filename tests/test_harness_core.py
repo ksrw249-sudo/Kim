@@ -249,6 +249,157 @@ class Dashboard(Base):
         self.h = Harness(db)
 
 
+class Ledger(Base):
+    METRICS = [
+        {"unit": "U01", "key": "posts", "name": "발행 글", "measure": "건", "kind": "count", "direction": "up",
+         "aggregation": "flow"},
+        {"unit": "U01", "key": "followers", "name": "팔로워", "measure": "명", "kind": "count", "direction": "up",
+         "aggregation": "snapshot"},
+        {"unit": "U01", "key": "errors", "name": "오류 페이지", "measure": "건", "kind": "count", "direction": "down",
+         "aggregation": "snapshot"},
+        {"unit": "U02", "key": "revenue_krw", "name": "매출", "measure": "원", "kind": "money", "direction": "up",
+         "aggregation": "flow"},
+        {"unit": "U02", "key": "cost_krw", "name": "지출", "measure": "원", "kind": "money", "direction": "down",
+         "aggregation": "flow"},
+    ]
+
+    def setUp(self):
+        super().setUp()
+        self.h.import_metrics(self.METRICS, "master")
+        self.ev = self.file("proof.txt", "screenshot hash source")
+
+    def test_import_is_all_or_nothing_and_skips_existing(self):
+        self.assertEqual(self.h.import_metrics(self.METRICS, "master"), {"added": 0, "skipped_existing": 5})
+        bad = [{"unit": "U01", "key": "x", "name": "X", "measure": "건", "kind": "count", "direction": "up",
+                "aggregation": "flow"},
+               {"unit": "NOPE", "key": "y", "name": "Y", "measure": "건", "kind": "count", "direction": "up",
+                "aggregation": "flow"},
+               {"unit": "U01", "key": "z", "name": "Z", "measure": "건", "kind": "pieces", "direction": "up",
+                "aggregation": "flow"}]
+        with self.assertRaises(HarnessError) as cm:
+            self.h.import_metrics(bad, "master")
+        self.assertIn("unknown unit", str(cm.exception))
+        self.assertIn("kind must be one of", str(cm.exception))
+        self.assertEqual(len(self.h.metrics()), 5)
+
+    def test_evidence_level_rules(self):
+        refuse = [
+            dict(metric_ref="U01:posts", basis="actual", period_end="2026-12-01", value=3),          # no evidence
+            dict(metric_ref="U01:posts", basis="actual", period_end="2026-12-01", value=3, source="blog"),
+            dict(metric_ref="U01:posts", basis="actual", period_end="2026-12-01", source="blog", run_id="r1"),  # null
+            dict(metric_ref="U01:posts", basis="reported", period_end="2026-12-01"),                # null, no note
+            dict(metric_ref="U01:posts", basis="reported", period_end="2026-12-01", value=2.5),     # not whole
+            dict(metric_ref="U01:posts", basis="reported", period_end="2026-12-01", value=-1),
+            dict(metric_ref="U01:posts", basis="reported", period_end="2026-13-01", value=1),       # bad date
+            dict(metric_ref="U01:posts", basis="reported", period_end="2026-12-01", period_start="2026-12-05", value=1),
+            dict(metric_ref="U01:followers", basis="reported", period_end="2026-12-05", period_start="2026-12-01",
+                 value=1),                                                                          # snapshot range
+            dict(metric_ref="U01:posts", basis="settled", period_end="2026-12-01", value=1, source="s", run_id="r"),
+            dict(metric_ref="U01:posts", basis="guess", period_end="2026-12-01", value=1),
+            dict(metric_ref="U01:nope", basis="reported", period_end="2026-12-01", value=1),
+        ]
+        for kw in refuse:
+            with self.subTest(kw=kw), self.assertRaises(HarnessError):
+                self.h.observe(actor="gpt", **kw)
+        self.assertEqual(self.h.observations(), [])
+        self.h.observe("U01:posts", "gpt", "actual", "2026-12-07", value=3, period_start="2026-12-01",
+                       source="blog admin", evidence_path=self.ev)
+        self.h.observe("U01:posts", "gpt", "reported", "2026-12-07", period_start="2026-12-01", note="확인 불가")
+        self.h.observe("U02:revenue_krw", "gpt", "settled", "2026-12-31", value=12000, period_start="2026-12-01",
+                       source="bank statement", evidence_path=self.ev)
+        o = self.h.observations()
+        self.assertEqual([x["basis"] for x in o], ["actual", "reported", "settled"])
+        self.assertIsNone(o[1]["value"])
+        self.assertEqual(len(o[0]["evidence_sha256"]), 64)
+
+    def test_duplicates_need_supersedes(self):
+        a = self.h.observe("U01:followers", "gpt", "reported", "2026-12-01", value=100)
+        with self.assertRaises(HarnessError):
+            self.h.observe("U01:followers", "gpt", "reported", "2026-12-01", value=101)
+        b = self.h.observe("U01:followers", "gpt", "reported", "2026-12-01", value=101, supersedes=a)
+        with self.assertRaises(HarnessError):
+            self.h.observe("U01:followers", "gpt", "reported", "2026-12-01", value=102, supersedes=a)
+        with self.assertRaises(HarnessError):
+            self.h.observe("U01:errors", "gpt", "reported", "2026-12-01", value=1, supersedes=b)
+        self.assertEqual([x["id"] for x in self.h.observations()], [b])
+        self.assertEqual(len(self.h.observations(include_superseded=True)), 2)
+
+    def test_ledger_counts_only_results_and_keeps_weak_values_apart(self):
+        kw = dict(source="insights", evidence_path=self.ev)
+        self.h.observe("U01:followers", "gpt", "actual", "2026-12-01", value=100, **kw)
+        self.h.observe("U01:followers", "gpt", "actual", "2026-12-08", value=130, **kw)
+        self.h.observe("U01:followers", "gpt", "reported", "2026-12-10", value=999)
+        self.h.observe("U01:followers", "gpt", "estimate", "2026-12-31", value=200)
+        self.h.observe("U01:errors", "gpt", "actual", "2026-12-01", value=9, **kw)
+        self.h.observe("U01:errors", "gpt", "actual", "2026-12-08", value=4, **kw)
+        rows = {r["key"]: r for r in self.h.ledger()}
+        f = rows["followers"]
+        self.assertEqual((f["latest"]["value"], f["previous"]["value"], f["change"], f["better"]), (130, 100, 30, True))
+        self.assertEqual((f["latest_reported"]["value"], f["latest_estimate"]["value"]), (999, 200))
+        self.assertEqual([t["value"] for t in f["trend"]], [100, 130])
+        self.assertEqual((rows["errors"]["change"], rows["errors"]["better"]), (-5, True))
+        self.assertIsNone(rows["posts"]["latest"])
+        self.assertEqual([r["key"] for r in self.h.ledger("U02")], ["revenue_krw", "cost_krw"])
+
+    def test_spend_check_flags_any_cost_above_zero(self):
+        self.h.observe("U02:cost_krw", "gpt", "actual", "2026-12-07", value=0, period_start="2026-12-01",
+                       source="card statement", evidence_path=self.ev)
+        self.h.observe("U02:cost_krw", "gpt", "estimate", "2026-12-31", value=9900, period_start="2026-12-01")
+        self.assertTrue(self.h.spend_check()["ok"])
+        self.h.observe("U02:cost_krw", "gpt", "reported", "2026-12-14", value=5000, period_start="2026-12-08")
+        r = self.h.spend_check()
+        self.assertFalse(r["ok"])
+        self.assertEqual([(c["metric"], c["value"]) for c in r["costs_above_zero"]], [("U02:cost_krw", 5000)])
+
+    def test_audit_replays_ledger_and_detects_edits(self):
+        self.h.observe("U01:followers", "gpt", "actual", "2026-12-01", value=100, source="s", evidence_path=self.ev)
+        self.assertTrue(self.h.audit_verify()["ok"])
+        con = sqlite3.connect(self.dir / "h.sqlite3")
+        con.execute("UPDATE observations SET value = 1000 WHERE id = 1"); con.commit()
+        self.assertIn("observations 1 differs from the event log", self.h.audit_verify()["mismatches"])
+        con.execute("UPDATE observations SET value = 100 WHERE id = 1")
+        con.execute("INSERT INTO metrics (unit_id, key, name, measure, kind, direction, aggregation, created_at) "
+                    "VALUES ('U01', 'fake', 'F', '건', 'count', 'up', 'flow', 'x')"); con.commit(); con.close()
+        self.assertEqual(self.h.audit_verify()["mismatches"], ["metrics 6 differs from the event log"])
+
+    def test_read_only_on_a_database_without_ledger_tables(self):
+        self.h.close()
+        db = self.dir / "old.sqlite3"
+        old = Harness(db)
+        old.load_registry(EXAMPLE)
+        old.add_task("U01", "a", "A", "master")
+        old.db.executescript("DROP TABLE observations; DROP TABLE metrics;")
+        old.close()
+        ro = Harness(db, readonly=True)
+        self.assertEqual((ro.ledger(), ro.spend_check()["ok"]), ([], True))
+        self.assertTrue(ro.audit_verify()["ok"])
+        self.assertEqual(collect(ro)["ledger"], [])
+        ro.close()
+        self.h = Harness(self.dir / "h.sqlite3")
+
+    def test_cli(self):
+        self.h.close()
+        db = str(self.dir / "h.sqlite3")
+        mfile = self.file("m.json", json.dumps(self.METRICS + [
+            {"unit": "X01", "key": "orders", "name": "주문", "measure": "건", "kind": "count", "direction": "up",
+             "aggregation": "flow"}], ensure_ascii=False))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(run(["--db", db, "import-metrics", str(mfile)]), 0)
+            self.assertEqual(run(["--db", db, "observe", "--metric", "X01:orders", "--basis", "actual", "--date",
+                                  "2026-12-07", "--from", "2026-12-01", "--value", "4", "--source", "store",
+                                  "--run-id", "R-1"]), 0)
+            self.assertEqual(run(["--db", db, "observe", "--metric", "X01:orders", "--basis", "reported", "--date",
+                                  "2026-12-14", "--unknown", "--note", "확인 불가"]), 0)
+            self.assertEqual(run(["--db", db, "observe", "--metric", "X01:orders", "--basis", "actual", "--date",
+                                  "2026-12-14", "--value", "1"]), 2)
+            self.assertEqual(run(["--db", db, "metric", "list", "--unit", "X01"]), 0)
+            self.assertEqual(run(["--db", db, "ledger", "--unit", "X01"]), 0)
+            self.assertEqual(run(["--db", db, "audit"]), 0)
+        self.assertIn("needs a source and an evidence file or run id", out.getvalue())
+        self.h = Harness(db)
+
+
 class Evidence(Base):
     def test_live_needs_run_id_and_exit_code(self):
         t = self.h.add_task("U02", "k1", "t", "master")

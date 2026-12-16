@@ -7,4 +7,4 @@ from .engine import Harness, HarnessError
 from .states import STATES, TRANSITIONS
 
 __all__ = ["Harness", "HarnessError", "STATES", "TRANSITIONS"]
-__version__ = "0.5.0"
+__version__ = "0.6.0"

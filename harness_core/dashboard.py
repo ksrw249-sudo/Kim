@@ -29,6 +29,10 @@ def _event_summary(kind, p):
         return f"#{p.get('task')} 증거 추가: {p.get('kind')}"
     if kind == "approval.add":
         return f"#{p.get('task')} 승인: {p.get('scope')} ({p.get('role')})"
+    if kind == "metric.add":
+        return f"지표 추가: {p.get('unit')}:{p.get('key')}"
+    if kind == "observation.add":
+        return f"지표 기록: #{p.get('metric')} {p.get('basis')} {p.get('period_end')}"
     return kind
 
 
@@ -63,6 +67,8 @@ def collect(h, generated_at=None):
         "units": h.units(),
         "tasks": tasks,
         "events": events,
+        "ledger": h.ledger(),
+        "spend": h.spend_check(),
     }
 
 
@@ -242,6 +248,12 @@ td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
 #tip .tv { font-weight: 700; font-size: 15px; }
 #tip .tl { color: var(--ink-2); }
 footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
+.basis { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 9px; border: 1px solid var(--axis); color: var(--ink-2); margin-left: 4px; }
+.better { color: var(--good-text); font-weight: 600; }
+.worse { color: var(--ink); font-weight: 600; }
+.spark polyline { fill: none; stroke: var(--bar); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.spark circle { fill: var(--bar); stroke: var(--surface); stroke-width: 2; }
+.val { font-variant-numeric: tabular-nums; font-weight: 600; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (max-width: 640px) { .kpis { grid-template-columns: 1fr 1fr; } .hero { grid-column: 1 / -1; } .bar-row { grid-template-columns: 80px 1fr 40px; } }
 </style>
@@ -263,6 +275,7 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
     <div class="card" id="audit-card"></div>
     <div class="card" id="policy-card"></div>
     <div class="card" id="gate-card"></div>
+    <div class="card" id="spend-card"></div>
     <div class="card" id="event-card"></div>
   </section>
 
@@ -304,6 +317,14 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
     <div class="scale" id="scale" aria-hidden="true"></div>
   </section>
 
+  <section class="card" aria-labelledby="l-h">
+    <h2 id="l-h">성장 지표 장부</h2>
+    <p class="cap">성장은 <b>실측·정산</b> 값으로만 계산합니다. 보고(증거 없음)·예상 값은 오른쪽에 따로 둡니다. 이 표에는 사업 필터와 검색만 적용됩니다.</p>
+    <p class="count-line" id="ledger-line"></p>
+    <div class="scroll" id="ledger"></div>
+    <p class="k" id="ledger-missing"></p>
+  </section>
+
   <section class="card" aria-labelledby="t-h">
     <h2 id="t-h">할 일 목록</h2>
     <p class="cap">머리글을 누르면 정렬됩니다. 릴리스 조건은 7개(G1~G7) 중 충족한 개수입니다.</p>
@@ -343,6 +364,7 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
     G4: "승인된 계정, 추가 비용 0", G5: "중복 없음", G6: "백업과 롤백", G7: "소유자 승인"
   };
   var MODE_KO = { HOLD_READ_ONLY: "보류·읽기 전용" };
+  var BASIS_KO = { estimate: "예상", reported: "보고", actual: "실측", settled: "정산" };
   var BINS = [[1, 1, "1"], [2, 3, "2–3"], [4, 7, "4–7"], [8, 15, "8–15"], [16, Infinity, "16+"]];
 
   function el(tag, cls, text) {
@@ -441,6 +463,21 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
     add(gd, el("summary", null, "조건 보기"));
     D.gates.forEach(function (g) { add(gl, el("li", null, g.id + " " + (GATE_KO[g.id] || g.rule))); });
     add(gc, add(gd, gl));
+
+    var sp = D.spend || { ok: true, costs_above_zero: [] }, scard = document.getElementById("spend-card");
+    add(scard, el("div", "k", "추가 지출 0원 원칙"));
+    var sl = el("div", "chip v");
+    var si = el("span", "ico " + (sp.ok ? "good" : "critical"), sp.ok ? "✓" : "✕");
+    si.setAttribute("aria-hidden", "true");
+    add(sl, si, el("span", null, sp.ok ? "0원 넘는 지출 기록 없음" : "0원 넘는 지출 " + sp.costs_above_zero.length + "건"));
+    add(scard, sl, el("div", "k", "예상 값은 제외하고 실측·정산·보고 기록을 확인"));
+    if (!sp.ok) {
+      var sul = el("ul", "policy-list");
+      sp.costs_above_zero.slice(0, 10).forEach(function (c) {
+        add(sul, el("li", null, c.metric + " " + num(c.value) + "원 (" + (BASIS_KO[c.basis] || c.basis) + ", " + c.period_end + ")"));
+      });
+      add(scard, sul);
+    }
 
     var ec = document.getElementById("event-card");
     var last = D.events[0];
@@ -644,6 +681,82 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
     });
   }
 
+  // ---------- growth ledger ----------
+  function fmtVal(v, measure) {
+    if (v === null || v === undefined) return "미확인";
+    return Number(v).toLocaleString("ko-KR", { maximumFractionDigits: 2 }) + (measure || "");
+  }
+  function period(o) { return o.period_start === o.period_end ? o.period_end : o.period_start + "~" + o.period_end; }
+  function obsCell(o, measure, empty) {
+    var td = el("td");
+    if (!o) { add(td, el("span", "k", empty)); return td; }
+    var v = el("span", "val", fmtVal(o.value, measure));
+    add(td, v, el("span", "basis", BASIS_KO[o.basis] || o.basis), el("div", "k", period(o)));
+    return td;
+  }
+  function spark(trend, measure) {
+    var NS = "http://www.w3.org/2000/svg", w = 88, h = 24, pad = 4;
+    var svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("width", w); svg.setAttribute("height", h); svg.setAttribute("viewBox", "0 0 " + w + " " + h);
+    svg.setAttribute("class", "spark"); svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "추이: " + trend.map(function (t) { return t.period_end + " " + fmtVal(t.value, measure); }).join(", "));
+    var vals = trend.map(function (t) { return t.value; });
+    var mn = Math.min.apply(null, vals), mx = Math.max.apply(null, vals), span = (mx - mn) || 1;
+    var pts = vals.map(function (v, i) {
+      var x = pad + (vals.length === 1 ? 0 : i * (w - 2 * pad) / (vals.length - 1));
+      var y = h - pad - (v - mn) / span * (h - 2 * pad);
+      return [x, y];
+    });
+    var pl = document.createElementNS(NS, "polyline");
+    pl.setAttribute("points", pts.map(function (p) { return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" "));
+    var c = document.createElementNS(NS, "circle"), last = pts[pts.length - 1];
+    c.setAttribute("cx", last[0].toFixed(1)); c.setAttribute("cy", last[1].toFixed(1)); c.setAttribute("r", "3");
+    svg.appendChild(pl); svg.appendChild(c);
+    return svg;
+  }
+  function renderLedger() {
+    var box = clear(document.getElementById("ledger")), all = D.ledger || [];
+    var order = {}; D.units.forEach(function (u, i) { order[u.id] = i; });
+    var rows = all.filter(function (m) {
+      if (F.unit && m.unit_id !== F.unit) return false;
+      if (F.q && (m.name + " " + m.key + " " + (m.note || "")).toLowerCase().indexOf(F.q) < 0) return false;
+      return true;
+    }).sort(function (a, b) { return (order[a.unit_id] - order[b.unit_id]) || (a.id - b.id); });
+    var withResult = rows.filter(function (m) { return m.latest; }).length;
+    var weakOnly = rows.filter(function (m) { return !m.latest && (m.latest_reported || m.latest_estimate); }).length;
+    document.getElementById("ledger-line").textContent = "지표 " + num(rows.length) + "개 · 결과(실측·정산) 있음 " +
+      num(withResult) + "개 · 보고·예상만 있음 " + num(weakOnly) + "개 · 기록 없음 " + num(rows.length - withResult - weakOnly) + "개";
+    var withMetrics = {}; all.forEach(function (m) { withMetrics[m.unit_id] = 1; });
+    var missing = D.units.filter(function (u) { return !withMetrics[u.id] && (!F.unit || F.unit === u.id); })
+      .map(function (u) { return u.id; });
+    document.getElementById("ledger-missing").textContent = missing.length ? "지표가 아직 정해지지 않은 사업: " + missing.join(", ") : "";
+    if (!rows.length) { add(box, el("p", "empty", all.length ? "조건에 맞는 지표가 없습니다." : "아직 정의된 지표가 없습니다.")); return; }
+    var t = el("table"), th = el("thead"), hr = el("tr"), tb = el("tbody");
+    ["사업", "지표", "최신 결과", "직전 대비", "추이", "보고(증거 없음)", "예상", "기록"].forEach(function (h, i) {
+      add(hr, el("th", i === 7 ? "n" : null, h));
+    });
+    rows.forEach(function (m) {
+      var name = el("td");
+      add(name, el("div", null, m.name), el("div", "key", m.key + " · " + m.measure + " · " +
+        (m.aggregation === "flow" ? "기간 합계" : "시점 값") + " · " + (m.direction === "up" ? "높을수록 좋음" : "낮을수록 좋음")));
+      if (m.note) add(name, el("div", "reason", m.note));
+      var delta = el("td");
+      if (m.change === null || m.change === undefined) add(delta, el("span", "k", m.latest ? "비교할 이전 결과 없음" : "—"));
+      else {
+        var sign = m.change > 0 ? "+" : m.change < 0 ? "−" : "±";
+        var word = m.better === null ? "변화 없음" : m.better ? "▲ 개선" : "▼ 악화";
+        add(delta, el("span", "val", sign + fmtVal(Math.abs(m.change), m.measure)),
+            el("div", m.better === null ? "k" : m.better ? "better" : "worse", word));
+      }
+      var tr = el("td");
+      if (m.trend && m.trend.length > 1) add(tr, spark(m.trend, m.measure)); else add(tr, el("span", "k", "—"));
+      add(tb, add(el("tr"), el("td", null, m.unit_id), name, obsCell(m.latest, m.measure, "결과 없음"), delta, tr,
+                  obsCell(m.latest_reported, m.measure, "—"), obsCell(m.latest_estimate, m.measure, "—"),
+                  el("td", "n", num(m.observations))));
+    });
+    add(box, add(t, add(th, hr), tb));
+  }
+
   // ---------- task table ----------
   var SORT = { key: "id", dir: 1 };
   var COLS = [
@@ -694,7 +807,7 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
     document.getElementById("count-line").textContent =
       "할 일 " + num(D.tasks.length) + "개 중 " + num(ts.length) + "개 표시 (사업 " + num(D.units.length) + "개)";
     hideTip();
-    renderKpis(ts); renderStateChart(ts); renderAssigneeChart(ts); renderGroups(ts); renderUnits(ts); renderTasks(ts);
+    renderKpis(ts); renderStateChart(ts); renderAssigneeChart(ts); renderGroups(ts); renderUnits(ts); renderLedger(); renderTasks(ts);
   }
 
   // ---------- theme ----------

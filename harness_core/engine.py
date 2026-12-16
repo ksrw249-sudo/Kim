@@ -7,8 +7,9 @@ outside the engine can be detected with `audit_verify`.
 """
 import hashlib
 import json
+import math
 import sqlite3
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from . import states as S
@@ -34,11 +35,22 @@ CREATE TABLE IF NOT EXISTS approvals (
   id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
   scope TEXT NOT NULL, approver TEXT NOT NULL, role TEXT NOT NULL,
   note TEXT, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS metrics (
+  id INTEGER PRIMARY KEY, unit_id TEXT NOT NULL REFERENCES units(id), key TEXT NOT NULL,
+  name TEXT NOT NULL, measure TEXT NOT NULL, kind TEXT NOT NULL, direction TEXT NOT NULL,
+  aggregation TEXT NOT NULL, note TEXT, created_at TEXT NOT NULL, UNIQUE (unit_id, key));
+CREATE TABLE IF NOT EXISTS observations (
+  id INTEGER PRIMARY KEY, metric_id INTEGER NOT NULL REFERENCES metrics(id),
+  period_start TEXT NOT NULL, period_end TEXT NOT NULL, value REAL, basis TEXT NOT NULL,
+  source TEXT, evidence_sha256 TEXT, run_id TEXT, actor TEXT NOT NULL, note TEXT,
+  supersedes INTEGER REFERENCES observations(id), created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, at TEXT NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL,
   payload TEXT NOT NULL, prev_hash TEXT NOT NULL, hash TEXT NOT NULL);
 """
 GENESIS = "0" * 64
+_OBSERVATION_FIELDS = ("period_start", "period_end", "value", "basis", "source", "evidence_sha256", "run_id",
+                       "note", "supersedes")
 _EVIDENCE_FIELDS = ("run_id", "exit_code", "input_sha256", "output_sha256", "route", "manifest_sha256",
                     "cost_usd", "verdict", "note", "supersedes")
 
@@ -84,6 +96,7 @@ class Harness:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
         columns = {r["name"] for r in self.db.execute("PRAGMA table_info(tasks)")}
+        self._tables = None
         if readonly:
             if "group_name" not in columns:
                 self.db.close()
@@ -99,6 +112,11 @@ class Harness:
 
     def close(self):
         self.db.close()
+
+    def _has_table(self, name):
+        if self._tables is None:
+            self._tables = {r["name"] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        return name in self._tables
 
     # ---------- audit log ----------
     def _log(self, actor, kind, payload, at=None):
@@ -122,7 +140,7 @@ class Harness:
         return {"ok": not mismatches, "events": len(events), "head": prev, "mismatches": mismatches}
 
     def _replay_mismatches(self, events):
-        units, meta, tasks, evidence, approvals = {}, {}, {}, {}, {}
+        units, meta, tasks, evidence, approvals, metrics, observations = {}, {}, {}, {}, {}, {}, {}
         for e in events:
             p = json.loads(e["payload"])
             if e["kind"] == "registry.load":
@@ -155,13 +173,24 @@ class Harness:
             elif e["kind"] == "evidence.add":
                 evidence[p["id"]] = {"id": p["id"], "task_id": p["task"], "kind": p["kind"], "actor": e["actor"],
                                      **{k: p[k] for k in _EVIDENCE_FIELDS}, "created_at": e["at"]}
+            elif e["kind"] == "metric.add":
+                metrics[p["id"]] = {"id": p["id"], "unit_id": p["unit"], "key": p["key"], "name": p["name"],
+                                    "measure": p["measure"], "kind": p["kind"], "direction": p["direction"],
+                                    "aggregation": p["aggregation"], "note": p["note"], "created_at": e["at"]}
+            elif e["kind"] == "observation.add":
+                observations[p["id"]] = {"id": p["id"], "metric_id": p["metric"], "actor": e["actor"],
+                                         **{k: p[k] for k in _OBSERVATION_FIELDS}, "created_at": e["at"]}
             elif e["kind"] == "approval.add":
                 approvals[p["id"]] = {"id": p["id"], "task_id": p["task"], "scope": p["scope"], "approver": e["actor"],
                                       "role": p["role"], "note": p["note"], "created_at": e["at"]}
         out = []
-        for name, expected, sql in (
-                ("units", units, "SELECT * FROM units"), ("tasks", tasks, "SELECT * FROM tasks"),
-                ("evidence", evidence, "SELECT * FROM evidence"), ("approvals", approvals, "SELECT * FROM approvals")):
+        tables = [("units", units), ("tasks", tasks), ("evidence", evidence), ("approvals", approvals)]
+        if self._has_table("metrics"):
+            tables += [("metrics", metrics), ("observations", observations)]
+        elif metrics or observations:
+            out.append("ledger events exist but the ledger tables do not")
+        for name, expected in tables:
+            sql = f"SELECT * FROM {name}"
             actual = {r["id"]: dict(r) for r in self.db.execute(sql)}
             for k in sorted(set(expected) | set(actual), key=str):
                 if expected.get(k) != actual.get(k):
@@ -456,6 +485,173 @@ class Harness:
         gates = [{"id": gid, "name": name, "rule": rule, "ok": res[gid]} for gid, name, rule in S.GATES]
         return {"task": task_id, "state": t["state"], "gates": gates,
                 "release_ready": t["state"] == S.VERIFIED and all(res.values())}
+
+    # ---------- growth ledger ----------
+    def add_metric(self, unit_id, key, name, measure, kind, direction, aggregation, actor, note=None):
+        self._check_metric({"unit": unit_id, "key": key, "name": name, "measure": measure, "kind": kind,
+                            "direction": direction, "aggregation": aggregation})
+        if self.db.execute("SELECT 1 FROM metrics WHERE unit_id = ? AND key = ?", (unit_id, key)).fetchone():
+            raise HarnessError(f"metric already exists: {unit_id}:{key}")
+        at = self._clock()
+        with self.db:
+            cur = self.db.execute(
+                "INSERT INTO metrics (unit_id, key, name, measure, kind, direction, aggregation, note, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?)", (unit_id, key, name, measure, kind, direction, aggregation, note, at))
+            self._log(actor, "metric.add", {"id": cur.lastrowid, "unit": unit_id, "key": key, "name": name,
+                                            "measure": measure, "kind": kind, "direction": direction,
+                                            "aggregation": aggregation, "note": note}, at=at)
+        return cur.lastrowid
+
+    def _check_metric(self, m):
+        for field in ("unit", "key", "name", "measure"):
+            if not str(m.get(field) or "").strip():
+                raise HarnessError(f"metric needs {field}")
+        if ":" in m["key"]:
+            raise HarnessError("metric key cannot contain ':'")
+        if not self.db.execute("SELECT 1 FROM units WHERE id = ?", (m["unit"],)).fetchone():
+            raise HarnessError(f"unknown unit: {m['unit']}")
+        for field, allowed in (("kind", S.METRIC_KINDS), ("direction", S.METRIC_DIRECTIONS),
+                               ("aggregation", S.METRIC_AGGREGATIONS)):
+            if m.get(field) not in allowed:
+                raise HarnessError(f"metric {field} must be one of {allowed}")
+
+    def import_metrics(self, items, actor):
+        """Add metric definitions; everything is checked first, existing unit:key pairs are skipped."""
+        existing = {(m["unit_id"], m["key"]) for m in self.metrics()}
+        seen, errors = set(), []
+        for i, it in enumerate(items):
+            try:
+                self._check_metric(it)
+            except HarnessError as exc:
+                errors.append(f"item {i}: {exc}")
+                continue
+            if (it["unit"], it["key"]) in seen:
+                errors.append(f"item {i}: duplicate in file {it['unit']}:{it['key']}")
+            seen.add((it["unit"], it["key"]))
+        if errors:
+            raise HarnessError("nothing imported; " + "; ".join(errors))
+        added = [self.add_metric(it["unit"], it["key"], it["name"], it["measure"], it["kind"], it["direction"],
+                                 it["aggregation"], actor, note=it.get("note"))
+                 for it in items if (it["unit"], it["key"]) not in existing]
+        return {"added": len(added), "skipped_existing": len(items) - len(added)}
+
+    def metrics(self, unit_id=None):
+        if not self._has_table("metrics"):
+            return []
+        q, args = "SELECT * FROM metrics", []
+        if unit_id:
+            q += " WHERE unit_id = ?"; args.append(unit_id)
+        return [dict(r) for r in self.db.execute(q + " ORDER BY unit_id, id", args)]
+
+    def metric(self, ref):
+        """A metric by id or by 'UNIT:key'."""
+        if isinstance(ref, int) or str(ref).isdigit():
+            r = self.db.execute("SELECT * FROM metrics WHERE id = ?", (int(ref),)).fetchone()
+        else:
+            unit_id, _, key = str(ref).partition(":")
+            r = self.db.execute("SELECT * FROM metrics WHERE unit_id = ? AND key = ?", (unit_id, key)).fetchone()
+        if not r:
+            raise HarnessError(f"no metric {ref}")
+        return dict(r)
+
+    def observe(self, metric_ref, actor, basis, period_end, value=None, period_start=None, source=None,
+                evidence_path=None, run_id=None, note=None, supersedes=None):
+        """Record one value of a metric. Weak values are kept apart from results (see states.BASES)."""
+        m = self.metric(metric_ref)
+        if basis not in S.BASES:
+            raise HarnessError(f"basis must be one of {S.BASES}")
+        try:
+            end = date.fromisoformat(str(period_end))
+            start = date.fromisoformat(str(period_start)) if period_start else end
+        except ValueError:
+            raise HarnessError("periods are dates written as YYYY-MM-DD")
+        if start > end:
+            raise HarnessError("period_start is after period_end")
+        if m["aggregation"] == "snapshot" and start != end:
+            raise HarnessError("a snapshot metric is measured at one date; give only period_end")
+        if value is None:
+            if basis in S.PERFORMANCE_BASES:
+                raise HarnessError(f"{basis} needs a value; record an unknown value as reported with a note")
+            if not note:
+                raise HarnessError("an unknown (null) value needs a note saying why")
+        else:
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                raise HarnessError("value must be a number")
+            if not math.isfinite(value) or value < 0:
+                raise HarnessError("value must be a finite number, 0 or more")
+            if m["kind"] == "count" and value != int(value):
+                raise HarnessError("a count is a whole number")
+        if basis == "settled" and m["kind"] != "money":
+            raise HarnessError("settled is only for money metrics")
+        if basis in S.PERFORMANCE_BASES and not (source and (evidence_path or run_id)):
+            raise HarnessError(f"{basis} needs a source and an evidence file or run id")
+        if supersedes is not None:
+            old = self.db.execute("SELECT metric_id FROM observations WHERE id = ?", (supersedes,)).fetchone()
+            if not old or old["metric_id"] != m["id"]:
+                raise HarnessError("supersedes must name an observation of the same metric")
+            if self.db.execute("SELECT 1 FROM observations WHERE supersedes = ?", (supersedes,)).fetchone():
+                raise HarnessError(f"observation {supersedes} is already superseded")
+        else:
+            for o in self.observations(m["id"]):
+                if (o["period_start"], o["period_end"], o["basis"]) == (start.isoformat(), end.isoformat(), basis):
+                    raise HarnessError(f"observation {o['id']} already covers this period and basis; "
+                                       "use supersedes to correct it")
+        rec = {"metric": m["id"], "period_start": start.isoformat(), "period_end": end.isoformat(), "value": value,
+               "basis": basis, "source": source, "evidence_sha256": sha256_file(evidence_path) if evidence_path else None,
+               "run_id": run_id, "note": note, "supersedes": supersedes}
+        at = self._clock()
+        with self.db:
+            cur = self.db.execute(
+                "INSERT INTO observations (metric_id, period_start, period_end, value, basis, source, evidence_sha256, "
+                "run_id, actor, note, supersedes, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (m["id"], rec["period_start"], rec["period_end"], value, basis, source, rec["evidence_sha256"],
+                 run_id, actor, note, supersedes, at))
+            self._log(actor, "observation.add", {"id": cur.lastrowid, **rec}, at=at)
+        return cur.lastrowid
+
+    def observations(self, metric_id=None, include_superseded=False):
+        if not self._has_table("observations"):
+            return []
+        q, args = "SELECT * FROM observations", []
+        if metric_id is not None:
+            q += " WHERE metric_id = ?"; args.append(metric_id)
+        rows = [dict(r) for r in self.db.execute(q + " ORDER BY period_end, period_start, id", args)]
+        if include_superseded:
+            return rows
+        gone = {r["supersedes"] for r in self.db.execute("SELECT supersedes FROM observations WHERE supersedes IS NOT NULL")}
+        return [r for r in rows if r["id"] not in gone]
+
+    def ledger(self, unit_id=None):
+        """Per metric: the latest result and the change from the one before; weaker values listed apart."""
+        out = []
+        for m in self.metrics(unit_id):
+            obs = self.observations(m["id"])
+            perf = [o for o in obs if o["basis"] in S.PERFORMANCE_BASES]
+            pick = lambda basis: ([o for o in obs if o["basis"] == basis] or [None])[-1]
+            latest = perf[-1] if perf else None
+            previous = perf[-2] if len(perf) > 1 else None
+            change = latest["value"] - previous["value"] if latest and previous else None
+            out.append({**{k: m[k] for k in ("id", "unit_id", "key", "name", "measure", "kind", "direction",
+                                              "aggregation", "note")},
+                        "latest": latest, "previous": previous, "change": change,
+                        "better": None if change in (None, 0) else (change > 0) == (m["direction"] == "up"),
+                        "trend": [{"period_end": o["period_end"], "value": o["value"]} for o in perf[-12:]],
+                        "latest_reported": pick("reported"), "latest_estimate": pick("estimate"),
+                        "observations": len(obs)})
+        return out
+
+    def spend_check(self):
+        """Owner rule: zero extra spending. List every recorded cost above 0."""
+        hits = []
+        for m in self.metrics():
+            if m["kind"] == "money" and m["direction"] == "down":
+                for o in self.observations(m["id"]):
+                    if o["basis"] != "estimate" and o["value"] is not None and o["value"] > 0:
+                        hits.append({"metric": f"{m['unit_id']}:{m['key']}", "observation": o["id"], "value": o["value"],
+                                     "basis": o["basis"], "period_end": o["period_end"]})
+        return {"ok": not hits, "costs_above_zero": hits}
 
     # ---------- reporting ----------
     def status(self):

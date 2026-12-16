@@ -14,7 +14,7 @@ from .dashboard import write_dashboard
 from .engine import Harness, HarnessError
 from .packet import make_manifest, verify_packet
 from .snapshot import import_snapshot
-from .states import STATES
+from .states import BASES, METRIC_AGGREGATIONS, METRIC_DIRECTIONS, METRIC_KINDS, STATES
 
 
 def _out(obj):
@@ -75,6 +75,30 @@ def build_parser():
     c.add_argument("--task", type=int, required=True)
     c.add_argument("--tags", required=True, help="comma separated, e.g. paid,publish")
 
+    im = sub.add_parser("import-metrics", help="add metric definitions from a JSON list (existing unit:key skipped)")
+    im.add_argument("file")
+    mt = sub.add_parser("metric", help="growth ledger metric definitions")
+    mts = mt.add_subparsers(dest="sub", required=True)
+    ma = mts.add_parser("add")
+    ma.add_argument("--unit", required=True); ma.add_argument("--key", required=True); ma.add_argument("--name", required=True)
+    ma.add_argument("--measure", required=True, help="unit of measure, e.g. 원, 건, 명")
+    ma.add_argument("--kind", required=True, choices=METRIC_KINDS)
+    ma.add_argument("--direction", required=True, choices=METRIC_DIRECTIONS, help="which way is better")
+    ma.add_argument("--aggregation", required=True, choices=METRIC_AGGREGATIONS,
+                    help="snapshot: value at a date; flow: total over a period")
+    ma.add_argument("--note")
+    ml = mts.add_parser("list"); ml.add_argument("--unit")
+    ob = sub.add_parser("observe", help="record a metric value (results need evidence)")
+    ob.add_argument("--metric", required=True, help="metric id or UNIT:key")
+    ob.add_argument("--basis", required=True, choices=BASES)
+    ob.add_argument("--date", required=True, help="period end, or the date of a snapshot (YYYY-MM-DD)")
+    ob.add_argument("--from", dest="period_start", help="period start for flow metrics (YYYY-MM-DD)")
+    vg = ob.add_mutually_exclusive_group(required=True)
+    vg.add_argument("--value", type=float); vg.add_argument("--unknown", action="store_true", help="value not known (null)")
+    ob.add_argument("--source"); ob.add_argument("--evidence", dest="evidence_path"); ob.add_argument("--run-id")
+    ob.add_argument("--note"); ob.add_argument("--supersedes", type=int)
+    lg = sub.add_parser("ledger", help="growth ledger: latest result and change per metric")
+    lg.add_argument("--unit")
     sub.add_parser("status", help="summary by state and unit")
     vp = sub.add_parser("verify-packet", help="check a received packet (folder or ZIP) against its manifest")
     vp.add_argument("source")
@@ -146,6 +170,22 @@ def run(argv=None):
             _out(h.gates(args.task))
         elif args.cmd == "check-action":
             _out(h.check_action(args.task, [t.strip() for t in args.tags.split(",") if t.strip()]))
+        elif args.cmd == "import-metrics":
+            with open(args.file, encoding="utf-8") as f:
+                _out(h.import_metrics(json.load(f), args.actor))
+        elif args.cmd == "metric":
+            if args.sub == "add":
+                _out({"metric": h.add_metric(args.unit, args.key, args.name, args.measure, args.kind, args.direction,
+                                             args.aggregation, args.actor, note=args.note)})
+            else:
+                _out(h.metrics(args.unit))
+        elif args.cmd == "observe":
+            _out({"observation": h.observe(args.metric, args.actor, args.basis, args.date,
+                                           value=None if args.unknown else args.value, period_start=args.period_start,
+                                           source=args.source, evidence_path=args.evidence_path, run_id=args.run_id,
+                                           note=args.note, supersedes=args.supersedes)})
+        elif args.cmd == "ledger":
+            _out({"metrics": h.ledger(args.unit), "spend_check": h.spend_check()})
         elif args.cmd == "status":
             _out(h.status())
         elif args.cmd == "dashboard":

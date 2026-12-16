@@ -1,4 +1,4 @@
-# HARNESS 중앙 관제 엔진 (H01) v0.5
+# HARNESS 중앙 관제 엔진 (H01) v0.6
 
 하네스 운영 규칙을 코드로 지키게 하는 중앙 관제 엔진입니다. 업무(task)의 상태, 증거, 승인, 릴리스 조건을 한 곳에서 관리합니다.
 
@@ -88,10 +88,35 @@ python -m harness_core audit
 # 5. 전체 관제판 (HTML 파일 하나, 브라우저로 열기)
 python -m harness_core dashboard --out local\dashboard.html
 
-# 6. AI 사이 자료 묶음 (DB를 건드리지 않음)
+# 6. 성장 지표 장부
+python -m harness_core import-metrics examples\metrics.example.json           # 지표 정의 (이미 있는 사업:키는 건너뜀)
+python -m harness_core observe --metric U01:followers --basis actual --date 2026-12-07 --value 130 `
+    --source "인스타 인사이트" --evidence 증거\캡처.png                          # 결과는 출처와 증거 필요
+python -m harness_core observe --metric U02:revenue_krw --basis reported --date 2026-12-31 --from 2026-12-01 `
+    --unknown --note "정산 내역 확인 불가"                                       # 모르는 값은 null + 사유
+python -m harness_core ledger --unit U01
+
+# 7. AI 사이 자료 묶음 (DB를 건드리지 않음)
 python -m harness_core make-manifest 묶음폴더 --note "무엇을 왜"    # 보내는 쪽: manifest.json 생성
 python -m harness_core verify-packet 묶음폴더또는.zip               # 받는 쪽: 해시 대조 + 비밀 형태 검사
 ```
+
+### 성장 지표 장부 (`import-metrics`, `observe`, `ledger`)
+
+값마다 **근거 수준(basis)**을 붙이고, 성장은 결과로만 계산합니다.
+
+| basis | 뜻 | 조건 |
+|---|---|---|
+| `estimate` 예상 | 예측·목표 | 성장 계산에 쓰지 않음 |
+| `reported` 보고 | 기록은 있으나 증거 없음 | 성장 계산에 쓰지 않음. 모르는 값은 null + 사유 |
+| `actual` 실측 | 실제로 잰 값 | 출처 + 증거 파일(해시) 또는 실행 ID 필수 |
+| `settled` 정산 | 실제로 들어오거나 나간 돈 | 돈 지표만, 출처 + 증거 필수 |
+
+- 지표 정의: 사업, 키, 이름, 단위(원·건·명), 종류(`count`·`money`·`ratio`), 좋은 방향(`up`·`down`), 집계(`snapshot` 시점 값·`flow` 기간 합계).
+- 같은 지표·같은 기간·같은 basis 값은 한 번만 넣을 수 있습니다. 고칠 때는 `--supersedes 번호`로 새 기록을 넣습니다(옛 기록은 남음).
+- `ledger`는 지표마다 최신 결과, 직전 결과 대비 변화(개선·악화), 최근 12개 추이, 따로 둔 보고·예상 값을 보여 줍니다.
+- **추가 지출 0원 원칙**: 돈 지표 중 낮을수록 좋은 것(지출·환불)에 0원 넘는 실측·정산·보고 기록이 있으면 `spend_check`와 관제판이 경고합니다.
+- 지표와 기록도 해시 사슬과 `audit` 재생 대상입니다.
 
 ### 자료 묶음 (`make-manifest`, `verify-packet`)
 
@@ -116,7 +141,7 @@ DB 위치는 `--db` 또는 환경 변수 `HARNESS_DB`로 바꿀 수 있습니다
 python -m unittest discover -s tests -v
 ```
 
-40개 테스트는 모두 가짜 데이터만 씁니다. 위조 탐지(기록·표·정책 변조), 스냅샷 변조 거부, ZIP·이중 폴더 불러오기, 묶음·일괄 배정, 관제판의 읽기 전용·HTML 깨짐 방지, 자료 묶음 검증을 포함합니다.
+48개 테스트는 모두 가짜 데이터만 씁니다. 위조 탐지(기록·표·정책 변조), 스냅샷 변조 거부, ZIP·이중 폴더 불러오기, 묶음·일괄 배정, 관제판의 읽기 전용·HTML 깨짐 방지, 자료 묶음 검증, 성장 지표 장부 규칙을 포함합니다.
 
 ## 한계
 

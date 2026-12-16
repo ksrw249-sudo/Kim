@@ -52,3 +52,14 @@ GATES = (
     ("G6", "backup_and_rollback", "backup and rollback"),
     ("G7", "owner_approval", "owner approval"),
 )
+
+# Growth ledger (stage 3).
+METRIC_KINDS = ("count", "money", "ratio")
+METRIC_DIRECTIONS = ("up", "down")          # which way is better
+METRIC_AGGREGATIONS = ("snapshot", "flow")  # value at a date / total over a period
+# How much a recorded value can be trusted, weakest first.
+#   estimate: a forecast; reported: written down without evidence;
+#   actual: measured, with a source and an evidence file or run id;
+#   settled: money actually received or paid, with evidence (money metrics only).
+BASES = ("estimate", "reported", "actual", "settled")
+PERFORMANCE_BASES = ("actual", "settled")  # only these count as results

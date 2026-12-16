@@ -1,4 +1,4 @@
-# HARNESS 중앙 관제 엔진 (H01) v0.4
+# HARNESS 중앙 관제 엔진 (H01) v0.5
 
 하네스 운영 규칙을 코드로 지키게 하는 중앙 관제 엔진입니다. 업무(task)의 상태, 증거, 승인, 릴리스 조건을 한 곳에서 관리합니다.
 
@@ -87,7 +87,17 @@ python -m harness_core audit
 
 # 5. 전체 관제판 (HTML 파일 하나, 브라우저로 열기)
 python -m harness_core dashboard --out local\dashboard.html
+
+# 6. AI 사이 자료 묶음 (DB를 건드리지 않음)
+python -m harness_core make-manifest 묶음폴더 --note "무엇을 왜"    # 보내는 쪽: manifest.json 생성
+python -m harness_core verify-packet 묶음폴더또는.zip               # 받는 쪽: 해시 대조 + 비밀 형태 검사
 ```
+
+### 자료 묶음 (`make-manifest`, `verify-packet`)
+
+- 형식은 스냅샷과 같습니다: `manifest.json`의 `files`에 파일마다 `sha256`, `bytes`.
+- `verify-packet`은 해시가 다르거나 목록에 없는 파일이 있으면 실패(종료 코드 1)합니다. 비밀번호·키·토큰처럼 보이는 문자열이 있어도 실패하며, 어느 파일의 어떤 형태인지만 알려 주고 값은 출력하지 않습니다.
+- 받은 파일은 실행하지 않습니다. 묶음 안의 ZIP은 내용까지 검사하지 않고 목록으로 알려 줍니다.
 
 ### 전체 관제판 (`dashboard`)
 
@@ -106,7 +116,7 @@ DB 위치는 `--db` 또는 환경 변수 `HARNESS_DB`로 바꿀 수 있습니다
 python -m unittest discover -s tests -v
 ```
 
-37개 테스트는 모두 가짜 데이터만 씁니다. 위조 탐지(기록·표·정책 변조), 스냅샷 변조 거부, ZIP·이중 폴더 불러오기, 묶음·일괄 배정, 관제판의 읽기 전용·HTML 깨짐 방지를 포함합니다.
+40개 테스트는 모두 가짜 데이터만 씁니다. 위조 탐지(기록·표·정책 변조), 스냅샷 변조 거부, ZIP·이중 폴더 불러오기, 묶음·일괄 배정, 관제판의 읽기 전용·HTML 깨짐 방지, 자료 묶음 검증을 포함합니다.
 
 ## 한계
 

@@ -12,6 +12,7 @@ import sys
 
 from .dashboard import write_dashboard
 from .engine import Harness, HarnessError
+from .packet import make_manifest, verify_packet
 from .snapshot import import_snapshot
 from .states import STATES
 
@@ -75,6 +76,10 @@ def build_parser():
     c.add_argument("--tags", required=True, help="comma separated, e.g. paid,publish")
 
     sub.add_parser("status", help="summary by state and unit")
+    vp = sub.add_parser("verify-packet", help="check a received packet (folder or ZIP) against its manifest")
+    vp.add_argument("source")
+    mm = sub.add_parser("make-manifest", help="write manifest.json for a packet folder (sender side)")
+    mm.add_argument("folder"); mm.add_argument("--note"); mm.add_argument("--force", action="store_true")
     dash = sub.add_parser("dashboard", help="write the read-only HTML control dashboard")
     dash.add_argument("--out", default="local/dashboard.html", help="output HTML file")
     sub.add_parser("audit", help="verify the hash-chained event log")
@@ -83,6 +88,18 @@ def build_parser():
 
 def run(argv=None):
     args = build_parser().parse_args(argv)
+    if args.cmd in ("verify-packet", "make-manifest"):
+        # Packets never touch the database.
+        try:
+            if args.cmd == "verify-packet":
+                res = verify_packet(args.source)
+                _out(res)
+                return 0 if res["ok"] else 1
+            _out(make_manifest(args.folder, note=args.note, force=args.force))
+            return 0
+        except (HarnessError, OSError, ValueError, KeyError) as exc:
+            _out({"ok": False, "error": type(exc).__name__, "message": str(exc)})
+            return 2
     try:
         # The dashboard only reads: open the database read-only so it cannot change anything.
         h = Harness(args.db, readonly=args.cmd == "dashboard")

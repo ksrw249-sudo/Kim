@@ -12,6 +12,7 @@ from pathlib import Path
 from harness_core import Harness, HarnessError
 from harness_core.cli import run
 from harness_core.dashboard import collect, render_html
+from harness_core.packet import make_manifest, verify_packet
 from harness_core.snapshot import import_snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -446,6 +447,51 @@ class Snapshot(unittest.TestCase):
             import_snapshot(self.h, make_fake_snapshot(self.base, tamper=True), "master")
         self.assertEqual(self.h.units(), [])
         self.assertEqual(self.h.audit_verify()["events"], 0)
+
+
+class Packet(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.pk = self.base / "20261217-report"
+        (self.pk / "data").mkdir(parents=True)
+        (self.pk / "report.md").write_text("# 보고\n결과 요약", encoding="utf-8")
+        (self.pk / "data" / "rows.json").write_text("[1, 2, 3]", encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_round_trip_and_tamper(self):
+        self.assertEqual(make_manifest(self.pk, note="gpt")["files"], 2)
+        r = verify_packet(self.pk)
+        self.assertTrue(r["ok"])
+        self.assertEqual((r["schema"], r["files"]), ("harness.packet.v1", 2))
+        with self.assertRaises(HarnessError):
+            make_manifest(self.pk)
+        (self.pk / "data" / "rows.json").write_text("[1, 2, 4]", encoding="utf-8")
+        (self.pk / "extra.txt").write_text("x", encoding="utf-8")
+        r = verify_packet(self.pk)
+        self.assertEqual((r["ok"], r["failing"], r["unlisted"]), (False, ["data/rows.json"], ["extra.txt"]))
+
+    def test_secret_like_text_blocks_without_printing_it(self):
+        (self.pk / "notes.txt").write_text("비밀번호: hunter2xyz\nkey AKIAABCDEFGHIJKLMNOP", encoding="utf-8")
+        make_manifest(self.pk)
+        r = verify_packet(self.pk)
+        self.assertFalse(r["ok"])
+        self.assertEqual({(h["file"], h["pattern"]) for h in r["secret_like"]},
+                         {("notes.txt", "password_assignment"), ("notes.txt", "aws_access_key")})
+        self.assertNotIn("hunter2xyz", json.dumps(r, ensure_ascii=False))
+
+    def test_cli_exit_codes_and_no_database(self):
+        db = self.base / "never" / "h.sqlite3"
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(run(["--db", str(db), "make-manifest", str(self.pk)]), 0)
+            self.assertEqual(run(["--db", str(db), "verify-packet", str(self.pk)]), 0)
+            (self.pk / "report.md").write_text("changed", encoding="utf-8")
+            self.assertEqual(run(["--db", str(db), "verify-packet", str(self.pk)]), 1)
+            self.assertEqual(run(["--db", str(db), "verify-packet", str(self.base / "missing")]), 2)
+        self.assertFalse(db.parent.exists())
 
 
 class Cli(unittest.TestCase):

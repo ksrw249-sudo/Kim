@@ -1,4 +1,4 @@
-# HARNESS 중앙 관제 엔진 (H01) v0.6
+# HARNESS 중앙 관제 엔진 (H01) v0.7
 
 하네스 운영 규칙을 코드로 지키게 하는 중앙 관제 엔진입니다. 업무(task)의 상태, 증거, 승인, 릴리스 조건을 한 곳에서 관리합니다.
 
@@ -32,7 +32,7 @@ PREPARED ──합성 시험(exit 0)──▶ TESTED_SYNTHETIC ──▶ INSTALL
 | `TESTED_SYNTHETIC` | `synthetic` 증거, exit 0 |
 | `INSTALLED_REPORTED` | `report` 증거 |
 | `EXECUTED` | `live` 증거 (실행 ID, 종료 코드) |
-| `VERIFIED` | exit 0인 `live` 증거 + 실행자가 아닌 사람의 `review` 통과 |
+| `VERIFIED` | exit 0인 `live` 증거 + 그 실행 **이후**에 기록된, 실행자가 아닌 사람의 `review` 통과 |
 | `PREPARED`·`BLOCKED`·`UNKNOWN` | 사유(`--reason`) |
 
 ## 릴리스 조건 7개 (`gates`)
@@ -40,7 +40,7 @@ PREPARED ──합성 시험(exit 0)──▶ TESTED_SYNTHETIC ──▶ INSTALL
 | ID | 조건 | 엔진 판정 기준 |
 |---|---|---|
 | G1 | 같은 실행의 입력·실행·출력·종료 코드 | `live` 증거에 실행 ID, 입력 해시, 출력 해시, exit 0 |
-| G2 | 독립 검수 | 실행자와 다른 사람의 `review` 통과 |
+| G2 | 독립 검수 | 마지막 실행 이후, 실행자와 다른 사람의 `review` 통과 |
 | G3 | 실제 경로와 manifest 해시 | `live` 증거에 `--route`, `--manifest-sha256` |
 | G4 | 승인 계정·추가 비용 0 | `--cost-usd 0` 그리고 `account` 승인 |
 | G5 | 중복 없음 | 다른 작업에 같은 결과물 해시가 없음 |
@@ -82,8 +82,9 @@ python -m harness_core gates --task 23
 python -m harness_core --actor owner approve --task 23 --scope release --role owner
 
 # 4. 정책 확인, 감사
-python -m harness_core check-action --task 23 --tags paid,publish
-python -m harness_core audit
+python -m harness_core check-action --task 23 --tags paid,publish   # 막히면 종료 코드 1
+python -m harness_core audit                                         # 읽기 전용으로 엽니다
+python -m harness_core audit --expect-head 지난보고의head해시           # 최근 기록이 잘려 나갔는지까지 확인
 
 # 5. 전체 관제판 (HTML 파일 하나, 브라우저로 열기)
 python -m harness_core dashboard --out local\dashboard.html
@@ -123,6 +124,7 @@ python -m harness_core verify-packet 묶음폴더또는.zip               # 받�
 - 형식은 스냅샷과 같습니다: `manifest.json`의 `files`에 파일마다 `sha256`, `bytes`.
 - `verify-packet`은 해시가 다르거나 목록에 없는 파일이 있으면 실패(종료 코드 1)합니다. 비밀번호·키·토큰처럼 보이는 문자열이 있어도 실패하며, 어느 파일의 어떤 형태인지만 알려 주고 값은 출력하지 않습니다.
 - 받은 파일은 실행하지 않습니다. 묶음 안의 ZIP은 내용까지 검사하지 않고 목록으로 알려 줍니다.
+- 폴더 안의 심볼릭 링크와 `__pycache__`는 검사할 수 없으므로 `skipped_not_checked`로 알려 주고 실패 처리합니다. `make-manifest`도 이것들이 있으면 거부합니다.
 
 ### 전체 관제판 (`dashboard`)
 
@@ -133,7 +135,7 @@ python -m harness_core verify-packet 묶음폴더또는.zip               # 받�
 - 밝은 화면·어두운 화면을 모두 지원합니다(오른쪽 위 버튼).
 - **기록을 보여줄 뿐 실제 시스템을 점검하지 않습니다.** 실제 데이터가 들어가므로 만든 파일은 비공개 저장소에만 두세요.
 
-DB 위치는 `--db` 또는 환경 변수 `HARNESS_DB`로 바꿀 수 있습니다. 실제 운영 DB는 비공개 저장소 `Kim-data`의 `db/harness.sqlite3`입니다.
+DB 위치는 `--db` 또는 환경 변수 `HARNESS_DB`로 바꿀 수 있습니다. `init`·`import-registry`·`import-snapshot` 외의 명령은 DB 파일이 없으면 새로 만들지 않고 오류로 끝납니다(경로 오타 방지). 실제 운영 DB는 비공개 저장소 `Kim-data`의 `db/harness.sqlite3`입니다.
 
 ## 테스트
 
@@ -141,11 +143,19 @@ DB 위치는 `--db` 또는 환경 변수 `HARNESS_DB`로 바꿀 수 있습니다
 python -m unittest discover -s tests -v
 ```
 
-48개 테스트는 모두 가짜 데이터만 씁니다. 위조 탐지(기록·표·정책 변조), 스냅샷 변조 거부, ZIP·이중 폴더 불러오기, 묶음·일괄 배정, 관제판의 읽기 전용·HTML 깨짐 방지, 자료 묶음 검증, 성장 지표 장부 규칙을 포함합니다.
+64개 테스트는 모두 가짜 데이터만 씁니다. 위조 탐지(기록·표·정책 변조), 스냅샷 변조 거부, ZIP·이중 폴더 불러오기, 묶음·일괄 배정, 관제판의 읽기 전용·HTML 깨짐 방지, 자료 묶음 검증, 성장 지표 장부 규칙, 동시 쓰기 잠금, 중간 실패 시 전부 되돌리기를 포함합니다.
+
+## 안전 장치 요약 (v0.7)
+
+- **정책은 닫힌 쪽으로 판정합니다.** 엔진이 모르는 태그(오타, 대소문자 다름)가 있으면 허용하지 않습니다. `credential`은 가져온 정책이 꺼 두어도 항상 거부합니다. `check-action`은 거부되면 종료 코드 1입니다.
+- **쓰기는 한 번에 하나씩입니다.** 모든 변경은 시작할 때 DB 쓰기 잠금을 잡고, 확인부터 기록까지 같은 거래 안에서 합니다. 두 AI가 동시에 써도 해시 사슬이 갈라지지 않고, 도중에 실패하면 전부 되돌립니다.
+- **잘못된 형식은 기록 전에 거절합니다.** 글자 자리에 숫자, 비용에 NaN·음수, 같은 번호 두 번 같은 입력은 감사가 영구히 깨지기 전에 막습니다.
+- **검수는 마지막 실행 뒤여야 합니다.** 검수 뒤에 다시 실행했다면 새 검수가 있어야 `VERIFIED`·G2가 통과합니다.
+- **기록 꼬리 삭제는 `--expect-head`로 잡습니다.** 최신 기록을 행과 함께 지우면 남은 사슬은 여전히 맞아 보입니다. 보고서나 비공개 저장소에 남긴 head 해시를 넣으면 그 기록이 아직 있는지 확인합니다.
 
 ## 한계
 
 - **기록 도구입니다.** 이 엔진은 일을 직접 실행하지 않습니다. 실행 결과를 증거로 받아 규칙대로 상태를 관리합니다.
 - **신원 확인이 없습니다.** `--actor`와 `--role`은 입력한 값을 그대로 믿습니다. 독립 검수와 소유자 승인의 진짜 여부는 운영 절차로 보장해야 합니다.
-- **DB 파일 전체 삭제·교체는 막지 못합니다.** 감사 기능은 DB 안의 변조만 잡습니다. 백업 보관이 필요합니다.
+- **DB 파일 전체 삭제·교체는 막지 못합니다.** 감사 기능은 DB 안의 변조만 잡습니다. 백업 보관과 `--expect-head` 대조가 필요합니다. 해시에 비밀 키가 없으므로, DB 전체를 다시 계산해 바꾸는 경우는 외부에 남긴 head 해시로만 잡을 수 있습니다.
 - **AI 연동, 자동화 일정, PC 노드 연결은 아직 없습니다.**

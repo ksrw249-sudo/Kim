@@ -391,13 +391,15 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
     return add(c, i, el("span", null, STATE_KO[s] || s));
   }
   function assigneeLabel(a) { return a ? a : "담당 없음"; }
+  // Maps keyed by names from the database: no prototype, so a name like "constructor" is just a key.
+  function dict() { return Object.create(null); }
 
   // Business units (H01...) first, then portfolio extensions; each in id order.
   D.units.sort(function (a, b) {
     var ka = a.kind === "unit" ? 0 : 1, kb = b.kind === "unit" ? 0 : 1;
     return ka - kb || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   });
-  var unitById = {};
+  var unitById = dict();
   D.units.forEach(function (u) { unitById[u.id] = u; });
   function reasonKo(r) {
     var m = /^imported; reported state '([^']*)' not independently verified$/.exec(r || "");
@@ -506,7 +508,7 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
     add(s, (function () { var o = el("option", null, "전체"); o.value = ""; return o; })());
     items.forEach(function (it) { var o = el("option", null, it[1]); o.value = it[0]; add(s, o); });
   }
-  function uniq(arr) { var seen = {}, out = []; arr.forEach(function (x) { var k = x === null ? NONE : x; if (!seen[k]) { seen[k] = 1; out.push(x); } }); return out; }
+  function uniq(arr) { var seen = dict(), out = []; arr.forEach(function (x) { var k = x === null ? NONE : x; if (!seen[k]) { seen[k] = 1; out.push(x); } }); return out; }
   function setupFilters() {
     var unitsWithTasks = uniq(D.tasks.map(function (t) { return t.unit; }));
     fillSelect("f-unit", D.units.filter(function (u) { return unitsWithTasks.indexOf(u.id) >= 0; })
@@ -543,7 +545,7 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
   }
 
   // ---------- charts ----------
-  function countBy(ts, fn) { var m = {}; ts.forEach(function (t) { var k = fn(t); m[k] = (m[k] || 0) + 1; }); return m; }
+  function countBy(ts, fn) { var m = dict(); ts.forEach(function (t) { var k = fn(t); m[k] = (m[k] || 0) + 1; }); return m; }
   function tableView(head, rows) {
     var d = el("details"), t = el("table"), th = el("thead"), tr = el("tr"), tb = el("tbody");
     add(d, el("summary", null, "표로 보기"));
@@ -585,10 +587,10 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
       D.states.map(function (s) { return { name: STATE_KO[s] || s, value: c[s] || 0 }; }), ts.length, "상태");
   }
   function renderAssigneeChart(ts) {
-    var by = {};
+    var by = dict();
     ts.forEach(function (t) {
       var k = t.assignee === null ? NONE : t.assignee;
-      var b = by[k] || (by[k] = { name: assigneeLabel(t.assignee), value: 0, states: {} });
+      var b = by[k] || (by[k] = { name: assigneeLabel(t.assignee), value: 0, states: dict() });
       b.value++; b.states[t.state] = (b.states[t.state] || 0) + 1;
     });
     var rows = Object.keys(by).map(function (k) {
@@ -618,7 +620,7 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
   }
   function renderGroups(ts) {
     var box = clear(document.getElementById("groups"));
-    var by = {};
+    var by = dict();
     ts.forEach(function (t) { if (t.group !== null) (by[t.group] = by[t.group] || []).push(t); });
     var names = Object.keys(by).sort();
     if (!names.length) { add(box, el("p", "empty", "조건에 맞는 묶음이 없습니다.")); return; }
@@ -646,8 +648,8 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
   function bin(n) { for (var i = 0; i < BINS.length; i++) if (n >= BINS[i][0] && n <= BINS[i][1]) return i + 1; return 0; }
   function renderUnits(ts) {
     var box = clear(document.getElementById("units"));
-    var by = {};
-    ts.forEach(function (t) { var u = by[t.unit] || (by[t.unit] = {}); u[t.state] = (u[t.state] || 0) + 1; });
+    var by = dict();
+    ts.forEach(function (t) { var u = by[t.unit] || (by[t.unit] = dict()); u[t.state] = (u[t.state] || 0) + 1; });
     var ids = D.units.map(function (u) { return u.id; }).filter(function (id) { return by[id]; });
     if (!ids.length) { add(box, el("p", "empty", "조건에 맞는 할 일이 없습니다.")); return; }
     var t = el("table", "heat"), th = el("thead"), hr = el("tr"), tb = el("tbody");
@@ -716,7 +718,7 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
   }
   function renderLedger() {
     var box = clear(document.getElementById("ledger")), all = D.ledger || [];
-    var order = {}; D.units.forEach(function (u, i) { order[u.id] = i; });
+    var order = dict(); D.units.forEach(function (u, i) { order[u.id] = i; });
     var rows = all.filter(function (m) {
       if (F.unit && m.unit_id !== F.unit) return false;
       if (F.q && (m.name + " " + m.key + " " + (m.note || "")).toLowerCase().indexOf(F.q) < 0) return false;
@@ -726,7 +728,7 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
     var weakOnly = rows.filter(function (m) { return !m.latest && (m.latest_reported || m.latest_estimate); }).length;
     document.getElementById("ledger-line").textContent = "지표 " + num(rows.length) + "개 · 결과(실측·정산) 있음 " +
       num(withResult) + "개 · 보고·예상만 있음 " + num(weakOnly) + "개 · 기록 없음 " + num(rows.length - withResult - weakOnly) + "개";
-    var withMetrics = {}; all.forEach(function (m) { withMetrics[m.unit_id] = 1; });
+    var withMetrics = dict(); all.forEach(function (m) { withMetrics[m.unit_id] = 1; });
     var missing = D.units.filter(function (u) { return !withMetrics[u.id] && (!F.unit || F.unit === u.id); })
       .map(function (u) { return u.id; });
     document.getElementById("ledger-missing").textContent = missing.length ? "지표가 아직 정해지지 않은 사업: " + missing.join(", ") : "";

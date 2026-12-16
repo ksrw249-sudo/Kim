@@ -38,7 +38,22 @@ def scan_secrets(files):
     return hits
 
 
+def _skipped_in_folder(source):
+    """Entries a folder read leaves out (symbolic links, __pycache__): they are neither hashed nor scanned."""
+    root = Path(source)
+    if not root.is_dir():
+        return []
+    root = root.resolve(strict=True)
+    out = []
+    for f in root.rglob("*"):
+        rel = f.relative_to(root)
+        if f.is_symlink() or ("__pycache__" in rel.parts and f.is_file()):
+            out.append(rel.as_posix())
+    return sorted(out)
+
+
 def verify_packet(source):
+    skipped = _skipped_in_folder(source)
     files = read_snapshot(source)
     check = verify_manifest(files)
     try:
@@ -49,8 +64,8 @@ def verify_packet(source):
     nested = sorted(n for n in files if n.lower().endswith(".zip"))
     return {"schema": schema, "files": check["checked"], "failing": check["failing"],
             "unlisted": check["unlisted"], "manifest_sha256": check["manifest_sha256"],
-            "secret_like": secrets, "nested_zip_not_scanned": nested,
-            "ok": check["ok"] and not secrets}
+            "secret_like": secrets, "nested_zip_not_scanned": nested, "skipped_not_checked": skipped,
+            "ok": check["ok"] and not secrets and not skipped}
 
 
 def make_manifest(folder, schema=PACKET_SCHEMA, note=None, force=False):
@@ -65,7 +80,10 @@ def make_manifest(folder, schema=PACKET_SCHEMA, note=None, force=False):
     for f in sorted(root.rglob("*")):
         if f.is_symlink():
             raise HarnessError(f"symbolic links are not allowed in a packet: {f.relative_to(root)}")
-        if f.is_file() and f != target and "__pycache__" not in f.parts:
+        if "__pycache__" in f.relative_to(root).parts:
+            # The receiver cannot check these, so a packet must not carry them.
+            raise HarnessError(f"__pycache__ is not allowed in a packet; remove it: {f.relative_to(root)}")
+        if f.is_file() and f != target:
             data = f.read_bytes()
             listed[f.relative_to(root).as_posix()] = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
     manifest = {"schema": schema, "files": listed}

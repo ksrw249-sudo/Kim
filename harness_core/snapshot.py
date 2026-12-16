@@ -51,7 +51,16 @@ def read_snapshot(source):
 def verify_manifest(files):
     if "manifest.json" not in files:
         raise HarnessError("manifest.json not found")
-    listed = json.loads(files["manifest.json"].decode("utf-8"))["files"]
+    try:
+        manifest = json.loads(files["manifest.json"].decode("utf-8"))
+    except ValueError as exc:  # includes UnicodeDecodeError
+        raise HarnessError(f"manifest.json is not valid JSON: {exc}")
+    listed = manifest.get("files") if isinstance(manifest, dict) else None
+    # A received manifest is untrusted: check its shape before reading it.
+    if not isinstance(listed, dict) or not all(
+            isinstance(m, dict) and isinstance(m.get("sha256"), str) and isinstance(m.get("bytes"), int)
+            for m in listed.values()):
+        raise HarnessError('manifest.json must hold {"files": {path: {"sha256": text, "bytes": number}}}')
     bad = sorted(n for n, m in listed.items()
                  if n not in files or hashlib.sha256(files[n]).hexdigest() != m["sha256"] or len(files[n]) != m["bytes"])
     unlisted = sorted(set(files) - set(listed) - {"manifest.json"})
@@ -79,20 +88,36 @@ def import_snapshot(harness, source, actor, with_lanes=False):
     if not check["ok"]:
         raise HarnessError(f"snapshot integrity failed; nothing imported: {check}")
     registry = build_registry(files)
-    harness.load_registry(registry, actor=actor, source_sha256=check["manifest_sha256"])
-    lanes_added = 0
+    lanes = []
     if with_lanes:
+        # Check the lanes before anything is written, so a bad lane file leaves the database as it was.
         lanes = json.loads(files[LANES].decode("utf-8"))["lanes"]
-        ids = [u["id"] for u in registry["units"]]
-        central = "H01" if "H01" in ids else ids[0]
-        known = {t["key"] for t in harness.tasks()}
+        if not registry["units"]:
+            raise HarnessError("snapshot has no units to attach lanes to; nothing imported")
+        seen = set()
         for lane in lanes:
-            key = f"lane:{lane['lane_id']}"
-            if key in known:
-                continue
-            # Reported states are not treated as verified: lanes enter as UNKNOWN.
-            harness.add_task(central, key, lane.get("task") or lane["lane_id"], actor, state=S.UNKNOWN,
-                             reason=f"imported; reported state {lane.get('state')!r} not independently verified",
-                             group=lane_group(lane["lane_id"]))
-            lanes_added += 1
+            lid = lane.get("lane_id") if isinstance(lane, dict) else None
+            if not isinstance(lid, str) or not lid.strip():
+                raise HarnessError(f"lane needs a lane_id as text; nothing imported: {lane!r}")
+            if lid in seen:
+                raise HarnessError(f"duplicate lane_id {lid}; nothing imported")
+            if lane.get("task") is not None and not isinstance(lane["task"], str):
+                raise HarnessError(f"lane {lid}: task must be text; nothing imported")
+            seen.add(lid)
+    lanes_added = 0
+    with harness._write():  # registry and lanes in one transaction: all of it or nothing
+        harness.load_registry(registry, actor=actor, source_sha256=check["manifest_sha256"])
+        if with_lanes:
+            ids = [u["id"] for u in registry["units"]]
+            central = "H01" if "H01" in ids else ids[0]
+            known = {t["key"] for t in harness.tasks()}
+            for lane in lanes:
+                key = f"lane:{lane['lane_id']}"
+                if key in known:
+                    continue
+                # Reported states are not treated as verified: lanes enter as UNKNOWN.
+                harness.add_task(central, key, lane.get("task") or lane["lane_id"], actor, state=S.UNKNOWN,
+                                 reason=f"imported; reported state {lane.get('state')!r} not independently verified",
+                                 group=lane_group(lane["lane_id"]))
+                lanes_added += 1
     return {"manifest": check, "units": len(registry["units"]), "lanes_added": lanes_added}

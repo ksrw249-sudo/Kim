@@ -106,7 +106,9 @@ def build_parser():
     mm.add_argument("folder"); mm.add_argument("--note"); mm.add_argument("--force", action="store_true")
     dash = sub.add_parser("dashboard", help="write the read-only HTML control dashboard")
     dash.add_argument("--out", default="local/dashboard.html", help="output HTML file")
-    sub.add_parser("audit", help="verify the hash-chained event log")
+    c = sub.add_parser("audit", help="verify the hash-chained event log")
+    c.add_argument("--expect-head", help="a head hash kept outside the DB (from an earlier audit or report); "
+                                         "the audit fails if it is no longer in the log")
     return p
 
 
@@ -124,9 +126,14 @@ def run(argv=None):
         except (HarnessError, OSError, ValueError, KeyError) as exc:
             _out({"ok": False, "error": type(exc).__name__, "message": str(exc)})
             return 2
+    if args.cmd not in ("init", "import-registry", "import-snapshot") and not os.path.isfile(args.db):
+        # A mistyped --db must not create an empty database that then audits as "ok".
+        _out({"ok": False, "error": "HarnessError",
+              "message": f"no database at {args.db}; create it with `init` or an import first"})
+        return 2
     try:
         # The dashboard only reads: open the database read-only so it cannot change anything.
-        h = Harness(args.db, readonly=args.cmd == "dashboard")
+        h = Harness(args.db, readonly=args.cmd in ("dashboard", "audit"))
     except (HarnessError, OSError, sqlite3.Error) as exc:
         _out({"ok": False, "error": type(exc).__name__, "message": str(exc)})
         return 2
@@ -169,7 +176,9 @@ def run(argv=None):
         elif args.cmd == "gates":
             _out(h.gates(args.task))
         elif args.cmd == "check-action":
-            _out(h.check_action(args.task, [t.strip() for t in args.tags.split(",") if t.strip()]))
+            res = h.check_action(args.task, [t.strip() for t in args.tags.split(",") if t.strip()])
+            _out(res)
+            return 0 if res["allowed"] else 1  # fail closed for scripts that only look at the exit code
         elif args.cmd == "import-metrics":
             with open(args.file, encoding="utf-8") as f:
                 _out(h.import_metrics(json.load(f), args.actor))
@@ -191,7 +200,7 @@ def run(argv=None):
         elif args.cmd == "dashboard":
             _out(write_dashboard(h, args.out))
         elif args.cmd == "audit":
-            res = h.audit_verify()
+            res = h.audit_verify(expect_head=args.expect_head)
             _out(res)
             return 0 if res["ok"] else 1
         return 0

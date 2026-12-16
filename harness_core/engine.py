@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import sqlite3
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -77,6 +78,20 @@ def lane_group(lane_id):
     return head if sep and head else None
 
 
+def _check_text(**fields):
+    """Optional text fields must be str: SQLite would store 5 as '5' while the event log keeps 5."""
+    for name, v in fields.items():
+        if v is not None and not isinstance(v, str):
+            raise HarnessError(f"{name} must be text")
+
+
+def _check_int(**fields):
+    """Optional whole-number fields must be int (not bool, not text) for the same reason."""
+    for name, v in fields.items():
+        if v is not None and (isinstance(v, bool) or not isinstance(v, int)):
+            raise HarnessError(f"{name} must be a whole number")
+
+
 def _event_hash(prev, at, actor, kind, payload):
     return hashlib.sha256("|".join((prev, at, actor, kind, payload)).encode("utf-8")).hexdigest()
 
@@ -97,6 +112,7 @@ class Harness:
         self.db.execute("PRAGMA foreign_keys = ON")
         columns = {r["name"] for r in self.db.execute("PRAGMA table_info(tasks)")}
         self._tables = None
+        self._write_depth = 0
         if readonly:
             if "group_name" not in columns:
                 self.db.close()
@@ -118,6 +134,33 @@ class Harness:
             self._tables = {r["name"] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         return name in self._tables
 
+    @contextmanager
+    def _write(self):
+        """One write transaction that takes SQLite's write lock before anything is read.
+
+        Checks made inside it cannot go stale and the log's previous hash cannot be read by two
+        writers at once, so two processes sharing the database cannot fork the hash chain.
+        Nested use joins the outer transaction. Any error rolls everything back.
+        """
+        if self._write_depth:
+            self._write_depth += 1
+            try:
+                yield
+            finally:
+                self._write_depth -= 1
+            return
+        self.db.execute("BEGIN IMMEDIATE")
+        self._write_depth = 1
+        try:
+            yield
+        except BaseException:
+            self.db.rollback()
+            raise
+        else:
+            self.db.commit()
+        finally:
+            self._write_depth = 0
+
     # ---------- audit log ----------
     def _log(self, actor, kind, payload, at=None):
         row = self.db.execute("SELECT hash FROM events ORDER BY id DESC LIMIT 1").fetchone()
@@ -128,8 +171,13 @@ class Harness:
             (at, actor, kind, body, prev, _event_hash(prev, at, actor, kind, body)))
         return at
 
-    def audit_verify(self):
-        """Check the hash chain, then replay it and compare with the tables."""
+    def audit_verify(self, expect_head=None):
+        """Check the hash chain, then replay it and compare with the tables.
+
+        The chain alone cannot show that the newest records were cut off (what is left is still a
+        valid chain). Pass a head hash kept outside the database, such as one from an earlier
+        report, as expect_head: it must still be in the log, or the audit fails.
+        """
         prev, events = GENESIS, []
         for r in self.db.execute("SELECT * FROM events ORDER BY id"):
             if r["prev_hash"] != prev or r["hash"] != _event_hash(prev, r["at"], r["actor"], r["kind"], r["payload"]):
@@ -137,7 +185,14 @@ class Harness:
             prev = r["hash"]
             events.append(r)
         mismatches = self._replay_mismatches(events)
-        return {"ok": not mismatches, "events": len(events), "head": prev, "mismatches": mismatches}
+        res = {"ok": not mismatches, "events": len(events), "head": prev, "mismatches": mismatches}
+        if expect_head is not None:
+            found = any(r["hash"] == expect_head for r in events)
+            res["expected_head_found"] = found
+            if not found:
+                res["ok"] = False
+                mismatches.append("the expected head hash is not in the log: newer records may have been removed")
+        return res
 
     def _replay_mismatches(self, events):
         units, meta, tasks, evidence, approvals, metrics, observations = {}, {}, {}, {}, {}, {}, {}
@@ -211,9 +266,14 @@ class Harness:
         for u in units:
             if not u.get("id") or not u.get("name"):
                 raise HarnessError(f"unit needs id and name: {u}")
+            # Text columns only take text: SQLite would store 5 as '5' and the audit replay would differ.
+            if not isinstance(u["id"], str) or not isinstance(u["name"], str) or any(
+                    u.get(k) is not None and not isinstance(u.get(k), str)
+                    for k in ("kind", "scope", "route", "external_connection")):
+                raise HarnessError(f"unit id, name, kind, scope, route and external_connection must be text: {u}")
         if registry.get("state_model") and list(registry["state_model"]) != list(S.STATES):
             raise HarnessError("registry state_model differs from the engine's state model")
-        with self.db:
+        with self._write():
             for u in units:
                 self.db.execute(
                     "INSERT INTO units (id, name, kind, scope, route, external_connection) VALUES (?,?,?,?,?,?) "
@@ -232,40 +292,64 @@ class Harness:
         return [dict(r) for r in self.db.execute("SELECT * FROM units ORDER BY id")]
 
     # ---------- tasks ----------
-    def add_task(self, unit_id, key, title, actor, state=S.PREPARED, reason=None, assignee=None, group=None):
+    @staticmethod
+    def _task_field_errors(unit_id, key, title, state, reason, assignee, group):
+        """Problems with a new task's fields. Text columns must get str: SQLite would turn 5 into '5'
+        while the event log keeps 5, and the audit replay would then report a mismatch."""
+        for name, v in (("unit", unit_id), ("key", key), ("title", title)):
+            if not isinstance(v, str) or not v.strip():
+                return f"{name} must be non-empty text"
+        for name, v in (("reason", reason), ("assignee", assignee), ("group", group)):
+            if v is not None and not isinstance(v, str):
+                return f"{name} must be text"
+        if group is not None and not group.strip():
+            return "group name is empty"
         if state not in (S.PREPARED, S.UNKNOWN):
-            raise HarnessError("new tasks start as PREPARED or UNKNOWN")
+            return "new tasks start as PREPARED or UNKNOWN"
         if state == S.UNKNOWN and not reason:
-            raise HarnessError("an UNKNOWN task needs a reason")
-        if not self.db.execute("SELECT 1 FROM units WHERE id = ?", (unit_id,)).fetchone():
-            raise HarnessError(f"unknown unit: {unit_id}")
-        if self.db.execute("SELECT 1 FROM tasks WHERE key = ?", (key,)).fetchone():
-            raise HarnessError(f"duplicate task key: {key}")
-        at = self._clock()
-        with self.db:
-            cur = self.db.execute(
-                "INSERT INTO tasks (key, unit_id, title, assignee, state, reason, created_at, updated_at, group_name) "
-                "VALUES (?,?,?,?,?,?,?,?,?)", (key, unit_id, title, assignee, state, reason, at, at, group))
-            payload = {"id": cur.lastrowid, "key": key, "unit": unit_id, "title": title,
-                       "assignee": assignee, "state": state, "reason": reason}
-            if group is not None:
-                payload["group"] = group
-            self._log(actor, "task.add", payload, at=at)
+            return "UNKNOWN needs a reason"
+        return None
+
+    def _insert_task(self, unit_id, key, title, actor, state, reason, assignee, group, at):
+        """INSERT and log one task; the caller holds the transaction."""
+        cur = self.db.execute(
+            "INSERT INTO tasks (key, unit_id, title, assignee, state, reason, created_at, updated_at, group_name) "
+            "VALUES (?,?,?,?,?,?,?,?,?)", (key, unit_id, title, assignee, state, reason, at, at, group))
+        payload = {"id": cur.lastrowid, "key": key, "unit": unit_id, "title": title,
+                   "assignee": assignee, "state": state, "reason": reason}
+        if group is not None:
+            payload["group"] = group
+        self._log(actor, "task.add", payload, at=at)
         return cur.lastrowid
 
+    def add_task(self, unit_id, key, title, actor, state=S.PREPARED, reason=None, assignee=None, group=None):
+        problem = self._task_field_errors(unit_id, key, title, state, reason, assignee, group)
+        if problem:
+            raise HarnessError(problem)
+        with self._write():
+            if not self.db.execute("SELECT 1 FROM units WHERE id = ?", (unit_id,)).fetchone():
+                raise HarnessError(f"unknown unit: {unit_id}")
+            if self.db.execute("SELECT 1 FROM tasks WHERE key = ?", (key,)).fetchone():
+                raise HarnessError(f"duplicate task key: {key}")
+            return self._insert_task(unit_id, key, title, actor, state, reason, assignee, group, self._clock())
+
     def assign(self, task_id, assignee, actor):
-        t = self.task(task_id)
+        if assignee is not None and not isinstance(assignee, str):
+            raise HarnessError("assignee must be text")
         at = self._clock()
-        with self.db:
+        with self._write():
+            t = self.task(task_id)
             self.db.execute("UPDATE tasks SET assignee = ?, updated_at = ? WHERE id = ?", (assignee, at, task_id))
             self._log(actor, "task.assign", {"task": task_id, "from": t["assignee"], "to": assignee}, at=at)
         return {"task": task_id, "from": t["assignee"], "to": assignee}
 
     def assign_many(self, task_ids, assignee, actor):
         """Assign several tasks in one transaction; an unknown id changes nothing."""
-        rows = [self.task(i) for i in task_ids]
+        if assignee is not None and not isinstance(assignee, str):
+            raise HarnessError("assignee must be text")
         at, out = self._clock(), []
-        with self.db:
+        with self._write():
+            rows = [self.task(i) for i in dict.fromkeys(task_ids)]  # a repeated id is handled once
             for t in rows:
                 self.db.execute("UPDATE tasks SET assignee = ?, updated_at = ? WHERE id = ?", (assignee, at, t["id"]))
                 self._log(actor, "task.assign", {"task": t["id"], "from": t["assignee"], "to": assignee}, at=at)
@@ -274,15 +358,19 @@ class Harness:
 
     def set_group(self, task_ids, group, actor):
         """Put several tasks into one group (None removes them); an unknown id changes nothing."""
-        if group is not None and not str(group).strip():
+        if group is not None and (not isinstance(group, str) or not group.strip()):
             raise HarnessError("group name is empty")
-        rows = [self.task(i) for i in task_ids]
         at, out = self._clock(), []
-        with self.db:
+        with self._write():
+            # A repeated id is handled once: a second pass would log a `from` the replay no longer sees.
+            rows = [self.task(i) for i in dict.fromkeys(task_ids)]
             for t in rows:
                 if t["group_name"] == group:
                     continue
-                self.db.execute("UPDATE tasks SET group_name = ?, updated_at = ? WHERE id = ?", (group, at, t["id"]))
+                cur = self.db.execute("UPDATE tasks SET group_name = ?, updated_at = ? WHERE id = ? AND group_name IS ?",
+                                      (group, at, t["id"], t["group_name"]))
+                if cur.rowcount != 1:
+                    raise HarnessError(f"task {t['id']} changed while grouping; nothing changed, try again")
                 self._log(actor, "task.group", {"task": t["id"], "from": t["group_name"], "to": group}, at=at)
                 out.append({"task": t["id"], "from": t["group_name"], "to": group})
         return {"changed": out, "unchanged": len(rows) - len(out)}
@@ -292,44 +380,56 @@ class Harness:
 
         Only lanes without a group are touched, so a group set by hand is kept.
         """
-        by_name = {}
-        for t in self.tasks():
-            name = lane_group(t["key"][5:]) if t["key"].startswith("lane:") else None
-            if name and t["group_name"] is None:
-                by_name.setdefault(name, []).append(t["id"])
-        if not by_name:
-            return {"groups": {}}
         at = self._clock()
-        with self.db:
+        with self._write():
+            by_name = {}
+            for t in self.tasks():
+                name = lane_group(t["key"][5:]) if t["key"].startswith("lane:") else None
+                if name and t["group_name"] is None:
+                    by_name.setdefault(name, []).append(t["id"])
             for name, ids in by_name.items():
                 for i in ids:
-                    self.db.execute("UPDATE tasks SET group_name = ?, updated_at = ? WHERE id = ?", (name, at, i))
+                    cur = self.db.execute("UPDATE tasks SET group_name = ?, updated_at = ? "
+                                          "WHERE id = ? AND group_name IS NULL", (name, at, i))
+                    if cur.rowcount != 1:
+                        raise HarnessError(f"task {i} changed while grouping; nothing changed, try again")
                     self._log(actor, "task.group", {"task": i, "from": None, "to": name}, at=at)
         return {"groups": {name: len(ids) for name, ids in sorted(by_name.items())}}
 
     def import_tasks(self, items, actor):
         """Add many tasks at once. Everything is checked first; existing keys are skipped."""
-        existing = {t["key"] for t in self.tasks()}
-        units = {u["id"] for u in self.units()}
-        seen, errors = set(), []
-        for i, it in enumerate(items):
-            key = it.get("key")
-            if not key or not it.get("title") or not it.get("unit"):
-                errors.append(f"item {i}: needs unit, key and title")
-            elif it["unit"] not in units:
-                errors.append(f"item {i}: unknown unit {it['unit']}")
-            elif key in seen:
-                errors.append(f"item {i}: duplicate key in file {key}")
-            elif it.get("state", S.PREPARED) not in (S.PREPARED, S.UNKNOWN):
-                errors.append(f"item {i}: new tasks start as PREPARED or UNKNOWN")
-            elif it.get("state") == S.UNKNOWN and not it.get("reason"):
-                errors.append(f"item {i}: UNKNOWN needs a reason")
-            seen.add(key)
-        if errors:
-            raise HarnessError("nothing imported; " + "; ".join(errors))
-        added = [self.add_task(it["unit"], it["key"], it["title"], actor, state=it.get("state", S.PREPARED),
-                               reason=it.get("reason"), assignee=it.get("assignee"), group=it.get("group"))
-                 for it in items if it["key"] not in existing]
+        if not isinstance(items, list):
+            raise HarnessError("nothing imported; the file must hold a JSON list of tasks")
+        at, added = self._clock(), []
+        with self._write():  # one transaction: a failure part-way imports nothing
+            existing = {t["key"] for t in self.tasks()}
+            units = {u["id"] for u in self.units()}
+            seen, errors = set(), []
+            for i, it in enumerate(items):
+                if not isinstance(it, dict):
+                    errors.append(f"item {i}: must be an object")
+                    continue
+                key = it.get("key")
+                if not key or not it.get("title") or not it.get("unit"):
+                    errors.append(f"item {i}: needs unit, key and title")
+                    continue
+                problem = self._task_field_errors(it["unit"], key, it["title"], it.get("state", S.PREPARED),
+                                                  it.get("reason"), it.get("assignee"), it.get("group"))
+                if problem:
+                    errors.append(f"item {i}: {problem}")
+                    continue  # the key may not even be text, so stop here
+                if it["unit"] not in units:
+                    errors.append(f"item {i}: unknown unit {it['unit']}")
+                elif key in seen:
+                    errors.append(f"item {i}: duplicate key in file {key}")
+                seen.add(key)
+            if errors:
+                raise HarnessError("nothing imported; " + "; ".join(errors))
+            for it in items:
+                if it["key"] not in existing:
+                    added.append(self._insert_task(it["unit"], it["key"], it["title"], actor,
+                                                   it.get("state", S.PREPARED), it.get("reason"),
+                                                   it.get("assignee"), it.get("group"), at))
         return {"added": len(added), "skipped_existing": len(items) - len(added)}
 
     def task(self, task_id):
@@ -355,7 +455,6 @@ class Harness:
                      output_path=None, route=None, manifest_sha256=None, cost_usd=None,
                      verdict=None, note=None, supersedes=None):
         """Record evidence. Files are hashed, never copied."""
-        self.task(task_id)
         if kind not in S.EVIDENCE_KINDS:
             raise HarnessError(f"evidence kind must be one of {S.EVIDENCE_KINDS}")
         if kind == "live" and (not run_id or exit_code is None):
@@ -364,20 +463,31 @@ class Harness:
             raise HarnessError("synthetic evidence needs exit_code")
         if kind == "review" and verdict not in ("pass", "fail"):
             raise HarnessError("review evidence needs verdict pass or fail")
-        if kind == "live" and self.db.execute(
-                "SELECT 1 FROM evidence WHERE kind = 'live' AND run_id = ?", (run_id,)).fetchone():
-            raise HarnessError(f"run_id already used: {run_id}")
-        if supersedes is not None:
-            old = self.db.execute("SELECT task_id FROM evidence WHERE id = ?", (supersedes,)).fetchone()
-            if not old or old["task_id"] != task_id:
-                raise HarnessError("supersedes must name evidence of the same task")
+        if cost_usd is not None:
+            # SQLite stores NaN as NULL while the event log keeps NaN, which would break the audit for good.
+            if isinstance(cost_usd, bool) or not isinstance(cost_usd, (int, float)) \
+                    or not math.isfinite(cost_usd) or cost_usd < 0:
+                raise HarnessError("cost_usd must be a finite number, 0 or more")
+        # Text columns only take text and exit_code only a whole number, or the audit replay would differ.
+        _check_text(run_id=run_id, route=route, manifest_sha256=manifest_sha256, verdict=verdict, note=note)
+        _check_int(exit_code=exit_code, supersedes=supersedes)
         in_sha = sha256_file(input_path) if input_path else None
         out_sha = sha256_file(output_path) if output_path else None
         rec = {"task": task_id, "kind": kind, "run_id": run_id, "exit_code": exit_code, "input_sha256": in_sha,
                "output_sha256": out_sha, "route": route, "manifest_sha256": manifest_sha256,
                "cost_usd": cost_usd, "verdict": verdict, "note": note, "supersedes": supersedes}
         at = self._clock()
-        with self.db:
+        with self._write():
+            self.task(task_id)
+            if kind == "live" and self.db.execute(
+                    "SELECT 1 FROM evidence WHERE kind = 'live' AND run_id = ?", (run_id,)).fetchone():
+                raise HarnessError(f"run_id already used: {run_id}")
+            if supersedes is not None:
+                old = self.db.execute("SELECT task_id FROM evidence WHERE id = ?", (supersedes,)).fetchone()
+                if not old or old["task_id"] != task_id:
+                    raise HarnessError("supersedes must name evidence of the same task")
+                if self.db.execute("SELECT 1 FROM evidence WHERE supersedes = ?", (supersedes,)).fetchone():
+                    raise HarnessError(f"evidence {supersedes} is already superseded")
             cur = self.db.execute(
                 "INSERT INTO evidence (task_id, kind, actor, run_id, exit_code, input_sha256, output_sha256, route, "
                 "manifest_sha256, cost_usd, verdict, note, supersedes, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -395,11 +505,12 @@ class Harness:
 
     # ---------- approvals ----------
     def approve(self, task_id, scope, approver, role, note=None):
-        self.task(task_id)
         if not scope or not approver or not role:
             raise HarnessError("approval needs scope, approver and role")
+        _check_text(scope=scope, approver=approver, role=role, note=note)
         at = self._clock()
-        with self.db:
+        with self._write():
+            self.task(task_id)
             cur = self.db.execute(
                 "INSERT INTO approvals (task_id, scope, approver, role, note, created_at) VALUES (?,?,?,?,?,?)",
                 (task_id, scope, approver, role, note, at))
@@ -428,25 +539,31 @@ class Harness:
             if not lives:
                 return ["live evidence with exit_code 0"]
             runners = {e["actor"] for e in lives}
-            reviews = [e for e in ev if e["kind"] == "review" and e["verdict"] == "pass" and e["actor"] not in runners]
-            return [] if reviews else ["passing review by someone other than the executor"]
+            # The review must come after the latest passing run, so it covers what is being verified.
+            reviews = [e for e in ev if e["kind"] == "review" and e["verdict"] == "pass" and e["actor"] not in runners
+                       and e["id"] > lives[-1]["id"]]
+            return [] if reviews else ["passing review, after the latest run, by someone other than the executor"]
         return []
 
     def move(self, task_id, target, actor, reason=None):
-        t = self.task(task_id)
         if target not in S.STATES:
             raise HarnessError(f"unknown state: {target}")
-        if target not in S.TRANSITIONS[t["state"]]:
-            raise HarnessError(f"{t['state']} -> {target} is not an allowed transition")
-        if target in S.REASON_REQUIRED and not reason:
-            raise HarnessError(f"moving to {target} needs a reason")
-        missing = self._missing_for(task_id, target)
-        if missing:
-            raise HarnessError(f"cannot move to {target}; missing: {', '.join(missing)}")
-        with self.db:
-            at = self._log(actor, "task.move", {"task": task_id, "from": t["state"], "to": target, "reason": reason})
-            self.db.execute("UPDATE tasks SET state = ?, reason = ?, updated_at = ? WHERE id = ?",
-                            (target, reason, at, task_id))
+        _check_text(reason=reason)
+        at = self._clock()
+        with self._write():  # the checks below hold until the move is written
+            t = self.task(task_id)
+            if target not in S.TRANSITIONS[t["state"]]:
+                raise HarnessError(f"{t['state']} -> {target} is not an allowed transition")
+            if target in S.REASON_REQUIRED and not reason:
+                raise HarnessError(f"moving to {target} needs a reason")
+            missing = self._missing_for(task_id, target)
+            if missing:
+                raise HarnessError(f"cannot move to {target}; missing: {', '.join(missing)}")
+            cur = self.db.execute("UPDATE tasks SET state = ?, reason = ?, updated_at = ? WHERE id = ? AND state = ?",
+                                  (target, reason, at, task_id, t["state"]))
+            if cur.rowcount != 1:
+                raise HarnessError(f"task {task_id} changed while moving; nothing changed, try again")
+            self._log(actor, "task.move", {"task": task_id, "from": t["state"], "to": target, "reason": reason}, at=at)
         return {"task": task_id, "from": t["state"], "to": target}
 
     # ---------- policy and release gates ----------
@@ -456,12 +573,16 @@ class Harness:
         policy = self.get_meta("policy", {})
         denied = []
         for flag, tag in S.POLICY_TAGS.items():
-            if tag in tags and policy.get(flag, True):
-                if tag in S.HARD_DENY_TAGS or not self._approved(task_id, f"action:{tag}", role="owner"):
-                    denied.append({"tag": tag, "policy": flag,
-                                   "unlock": None if tag in S.HARD_DENY_TAGS else f"owner approval scope action:{tag}"})
+            if tag not in tags:
+                continue
+            # Hard-deny tags stay denied even if an imported policy turns their flag off.
+            if tag in S.HARD_DENY_TAGS:
+                denied.append({"tag": tag, "policy": flag, "unlock": None})
+            elif policy.get(flag, True) and not self._approved(task_id, f"action:{tag}", role="owner"):
+                denied.append({"tag": tag, "policy": flag, "unlock": f"owner approval scope action:{tag}"})
         unknown = sorted(set(tags) - set(S.POLICY_TAGS.values()))
-        return {"allowed": not denied, "denied": denied, "unrecognized_tags": unknown}
+        # Fail closed: a tag the policy does not know (a typo, wrong case) is not proof the action is safe.
+        return {"allowed": not denied and not unknown, "denied": denied, "unrecognized_tags": unknown}
 
     def gates(self, task_id):
         t = self.task(task_id)
@@ -471,7 +592,7 @@ class Harness:
         res = {}
         res["G1"] = bool(live and live["run_id"] and live["input_sha256"] and live["output_sha256"])
         res["G2"] = bool(live) and any(e["kind"] == "review" and e["verdict"] == "pass" and e["actor"] != live["actor"]
-                                       for e in ev)
+                                       and e["id"] > live["id"] for e in ev)
         res["G3"] = bool(live and live["route"] and live["manifest_sha256"])
         res["G4"] = bool(live and live["cost_usd"] == 0 and self._approved(task_id, "account"))
         dup = False
@@ -488,12 +609,12 @@ class Harness:
 
     # ---------- growth ledger ----------
     def add_metric(self, unit_id, key, name, measure, kind, direction, aggregation, actor, note=None):
-        self._check_metric({"unit": unit_id, "key": key, "name": name, "measure": measure, "kind": kind,
-                            "direction": direction, "aggregation": aggregation})
-        if self.db.execute("SELECT 1 FROM metrics WHERE unit_id = ? AND key = ?", (unit_id, key)).fetchone():
-            raise HarnessError(f"metric already exists: {unit_id}:{key}")
         at = self._clock()
-        with self.db:
+        with self._write():
+            self._check_metric({"unit": unit_id, "key": key, "name": name, "measure": measure, "kind": kind,
+                                "direction": direction, "aggregation": aggregation, "note": note})
+            if self.db.execute("SELECT 1 FROM metrics WHERE unit_id = ? AND key = ?", (unit_id, key)).fetchone():
+                raise HarnessError(f"metric already exists: {unit_id}:{key}")
             cur = self.db.execute(
                 "INSERT INTO metrics (unit_id, key, name, measure, kind, direction, aggregation, note, created_at) "
                 "VALUES (?,?,?,?,?,?,?,?,?)", (unit_id, key, name, measure, kind, direction, aggregation, note, at))
@@ -504,8 +625,11 @@ class Harness:
 
     def _check_metric(self, m):
         for field in ("unit", "key", "name", "measure"):
-            if not str(m.get(field) or "").strip():
-                raise HarnessError(f"metric needs {field}")
+            v = m.get(field)
+            if not isinstance(v, str) or not v.strip():
+                raise HarnessError(f"metric needs {field} as text")
+        if m.get("note") is not None and not isinstance(m["note"], str):
+            raise HarnessError("metric note must be text")
         if ":" in m["key"]:
             raise HarnessError("metric key cannot contain ':'")
         if not self.db.execute("SELECT 1 FROM units WHERE id = ?", (m["unit"],)).fetchone():
@@ -517,22 +641,28 @@ class Harness:
 
     def import_metrics(self, items, actor):
         """Add metric definitions; everything is checked first, existing unit:key pairs are skipped."""
-        existing = {(m["unit_id"], m["key"]) for m in self.metrics()}
-        seen, errors = set(), []
-        for i, it in enumerate(items):
-            try:
-                self._check_metric(it)
-            except HarnessError as exc:
-                errors.append(f"item {i}: {exc}")
-                continue
-            if (it["unit"], it["key"]) in seen:
-                errors.append(f"item {i}: duplicate in file {it['unit']}:{it['key']}")
-            seen.add((it["unit"], it["key"]))
-        if errors:
-            raise HarnessError("nothing imported; " + "; ".join(errors))
-        added = [self.add_metric(it["unit"], it["key"], it["name"], it["measure"], it["kind"], it["direction"],
-                                 it["aggregation"], actor, note=it.get("note"))
-                 for it in items if (it["unit"], it["key"]) not in existing]
+        if not isinstance(items, list):
+            raise HarnessError("nothing imported; the file must hold a JSON list of metrics")
+        with self._write():  # one transaction: a failure part-way imports nothing
+            existing = {(m["unit_id"], m["key"]) for m in self.metrics()}
+            seen, errors = set(), []
+            for i, it in enumerate(items):
+                if not isinstance(it, dict):
+                    errors.append(f"item {i}: must be an object")
+                    continue
+                try:
+                    self._check_metric(it)
+                except HarnessError as exc:
+                    errors.append(f"item {i}: {exc}")
+                    continue
+                if (it["unit"], it["key"]) in seen:
+                    errors.append(f"item {i}: duplicate in file {it['unit']}:{it['key']}")
+                seen.add((it["unit"], it["key"]))
+            if errors:
+                raise HarnessError("nothing imported; " + "; ".join(errors))
+            added = [self.add_metric(it["unit"], it["key"], it["name"], it["measure"], it["kind"], it["direction"],
+                                     it["aggregation"], actor, note=it.get("note"))
+                     for it in items if (it["unit"], it["key"]) not in existing]
         return {"added": len(added), "skipped_existing": len(items) - len(added)}
 
     def metrics(self, unit_id=None):
@@ -557,7 +687,6 @@ class Harness:
     def observe(self, metric_ref, actor, basis, period_end, value=None, period_start=None, source=None,
                 evidence_path=None, run_id=None, note=None, supersedes=None):
         """Record one value of a metric. Weak values are kept apart from results (see states.BASES)."""
-        m = self.metric(metric_ref)
         if basis not in S.BASES:
             raise HarnessError(f"basis must be one of {S.BASES}")
         try:
@@ -567,8 +696,6 @@ class Harness:
             raise HarnessError("periods are dates written as YYYY-MM-DD")
         if start > end:
             raise HarnessError("period_start is after period_end")
-        if m["aggregation"] == "snapshot" and start != end:
-            raise HarnessError("a snapshot metric is measured at one date; give only period_end")
         if value is None:
             if basis in S.PERFORMANCE_BASES:
                 raise HarnessError(f"{basis} needs a value; record an unknown value as reported with a note")
@@ -581,12 +708,26 @@ class Harness:
                 raise HarnessError("value must be a number")
             if not math.isfinite(value) or value < 0:
                 raise HarnessError("value must be a finite number, 0 or more")
-            if m["kind"] == "count" and value != int(value):
-                raise HarnessError("a count is a whole number")
-        if basis == "settled" and m["kind"] != "money":
-            raise HarnessError("settled is only for money metrics")
         if basis in S.PERFORMANCE_BASES and not (source and (evidence_path or run_id)):
             raise HarnessError(f"{basis} needs a source and an evidence file or run id")
+        _check_text(source=source, run_id=run_id, note=note)
+        _check_int(supersedes=supersedes)
+        evidence_sha = sha256_file(evidence_path) if evidence_path else None
+        at = self._clock()
+        with self._write():
+            return self._insert_observation(metric_ref, actor, basis, start, end, value, source, evidence_sha,
+                                            run_id, note, supersedes, at)
+
+    def _insert_observation(self, metric_ref, actor, basis, start, end, value, source, evidence_sha, run_id,
+                            note, supersedes, at):
+        """Checks that need the database, then the INSERT; the caller holds the write lock."""
+        m = self.metric(metric_ref)
+        if m["aggregation"] == "snapshot" and start != end:
+            raise HarnessError("a snapshot metric is measured at one date; give only period_end")
+        if value is not None and m["kind"] == "count" and value != int(value):
+            raise HarnessError("a count is a whole number")
+        if basis == "settled" and m["kind"] != "money":
+            raise HarnessError("settled is only for money metrics")
         if supersedes is not None:
             old = self.db.execute("SELECT metric_id FROM observations WHERE id = ?", (supersedes,)).fetchone()
             if not old or old["metric_id"] != m["id"]:
@@ -599,16 +740,14 @@ class Harness:
                     raise HarnessError(f"observation {o['id']} already covers this period and basis; "
                                        "use supersedes to correct it")
         rec = {"metric": m["id"], "period_start": start.isoformat(), "period_end": end.isoformat(), "value": value,
-               "basis": basis, "source": source, "evidence_sha256": sha256_file(evidence_path) if evidence_path else None,
+               "basis": basis, "source": source, "evidence_sha256": evidence_sha,
                "run_id": run_id, "note": note, "supersedes": supersedes}
-        at = self._clock()
-        with self.db:
-            cur = self.db.execute(
-                "INSERT INTO observations (metric_id, period_start, period_end, value, basis, source, evidence_sha256, "
-                "run_id, actor, note, supersedes, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (m["id"], rec["period_start"], rec["period_end"], value, basis, source, rec["evidence_sha256"],
-                 run_id, actor, note, supersedes, at))
-            self._log(actor, "observation.add", {"id": cur.lastrowid, **rec}, at=at)
+        cur = self.db.execute(
+            "INSERT INTO observations (metric_id, period_start, period_end, value, basis, source, evidence_sha256, "
+            "run_id, actor, note, supersedes, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (m["id"], rec["period_start"], rec["period_end"], value, basis, source, rec["evidence_sha256"],
+             run_id, actor, note, supersedes, at))
+        self._log(actor, "observation.add", {"id": cur.lastrowid, **rec}, at=at)
         return cur.lastrowid
 
     def observations(self, metric_id=None, include_superseded=False):
@@ -628,7 +767,16 @@ class Harness:
         out = []
         for m in self.metrics(unit_id):
             obs = self.observations(m["id"])
-            perf = [o for o in obs if o["basis"] in S.PERFORMANCE_BASES]
+            # One result per period: settled outranks actual, then the latest record wins.
+            by_period = {}
+            for o in obs:
+                if o["basis"] not in S.PERFORMANCE_BASES:
+                    continue
+                k = (o["period_start"], o["period_end"])
+                cur = by_period.get(k)
+                if cur is None or S.BASES.index(o["basis"]) >= S.BASES.index(cur["basis"]):
+                    by_period[k] = o
+            perf = sorted(by_period.values(), key=lambda o: (o["period_end"], o["period_start"], o["id"]))
             pick = lambda basis: ([o for o in obs if o["basis"] == basis] or [None])[-1]
             latest = perf[-1] if perf else None
             previous = perf[-2] if len(perf) > 1 else None

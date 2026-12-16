@@ -119,6 +119,20 @@ class AssignAndImport(Base):
             self.assertIn(frag, str(cm.exception))
         self.assertEqual(self.h.tasks(), [])
 
+    def test_non_text_fields_rejected_so_audit_stays_intact(self):
+        with self.assertRaises(HarnessError):
+            self.h.import_tasks([{"unit": "U01", "key": 5, "title": "T"}], "master")
+        with self.assertRaises(HarnessError):
+            self.h.import_tasks([{"unit": "U01", "key": "k", "title": "T", "group": 3}], "master")
+        with self.assertRaises(HarnessError):
+            self.h.import_tasks({"unit": "U01"}, "master")
+        with self.assertRaises(HarnessError):  # an unhashable key is reported, not a crash
+            self.h.import_tasks([{"unit": "U01", "key": ["k"], "title": "T"}], "master")
+        with self.assertRaises(HarnessError):
+            self.h.load_registry({"units": [{"id": 7, "name": "seven"}]})
+        self.assertEqual(self.h.tasks(), [])
+        self.assertTrue(self.h.audit_verify()["ok"])
+
     def test_assign_is_logged_and_replayed(self):
         self.h.import_tasks(self.ITEMS, "master")
         r = self.h.assign(3, "GPT", "master")
@@ -173,6 +187,12 @@ class Groups(Base):
             self.h.set_group([1], "  ", "master")
         self.assertEqual(len(self.h.assign_many([1, 2], "GPT", "master")), 2)
         self.assertEqual([t["id"] for t in self.h.tasks(assignee="GPT")], [1, 2])
+
+    def test_repeated_id_does_not_break_audit(self):
+        self.h.import_tasks(self.LANES, "master")
+        self.assertEqual(len(self.h.set_group([1, 1], "g", "master")["changed"]), 1)
+        self.assertEqual(len(self.h.assign_many([2, 2], "GPT", "master")), 1)
+        self.assertTrue(self.h.audit_verify()["ok"])
 
     def test_v02_database_is_upgraded_without_audit_break(self):
         self.h.import_tasks(self.LANES, "master")
@@ -400,6 +420,19 @@ class Ledger(Base):
         self.h = Harness(db)
 
 
+
+    def test_same_period_actual_and_settled_count_once(self):
+        self.h.add_metric("U01", "rev", "매출", "원", "money", "up", "flow", "master")
+        ev = self.file("ev.txt", "receipt")
+        for basis, end, start, v in (("actual", "2026-11-30", "2026-11-01", 100), ("actual", "2026-12-31", "2026-12-01", 100),
+                                     ("settled", "2026-12-31", "2026-12-01", 90)):
+            self.h.observe("U01:rev", "master", basis, end, value=v, period_start=start, source="bank", evidence_path=ev)
+        row = [m for m in self.h.ledger("U01") if m["key"] == "rev"][0]
+        self.assertEqual((row["latest"]["basis"], row["latest"]["value"]), ("settled", 90))
+        self.assertEqual(row["previous"]["period_end"], "2026-11-30")
+        self.assertEqual(row["change"], -10)
+        self.assertEqual(len(row["trend"]), 2)
+
 class Evidence(Base):
     def test_live_needs_run_id_and_exit_code(self):
         t = self.h.add_task("U02", "k1", "t", "master")
@@ -423,6 +456,25 @@ class Evidence(Base):
         self.assertEqual(row["output_sha256"], hashlib.sha256(b"secret-ish content").hexdigest())
         raw = (self.dir / "h.sqlite3").read_bytes()
         self.assertNotIn(b"secret-ish content", raw)
+
+    def test_wrong_types_rejected_before_they_reach_the_log(self):
+        t = self.h.add_task("U02", "k1", "t", "master")
+        for kw in ({"run_id": 5}, {"exit_code": "0"}, {"exit_code": True}, {"note": 7}, {"supersedes": "1"}):
+            args = {"run_id": "r", "exit_code": 0, **kw}
+            with self.assertRaises(HarnessError, msg=kw):
+                self.h.add_evidence(t, "live", "dot", **args)
+        with self.assertRaises(HarnessError):
+            self.h.approve(t, "account", "owner", "owner", note=5)
+        with self.assertRaises(HarnessError):
+            self.h.move(t, "BLOCKED", "dot", reason=5)
+        self.assertTrue(self.h.audit_verify()["ok"])
+
+    def test_evidence_superseded_once(self):
+        t = self.h.add_task("U02", "k1", "t", "master")
+        old = self.h.add_evidence(t, "synthetic", "dot", exit_code=0)
+        self.h.add_evidence(t, "synthetic", "dot", exit_code=1, supersedes=old)
+        with self.assertRaises(HarnessError):
+            self.h.add_evidence(t, "synthetic", "dot", exit_code=0, supersedes=old)
 
     def test_supersede_hides_old_evidence(self):
         t = self.h.add_task("U02", "k1", "t", "master")
@@ -487,7 +539,40 @@ class GatesAndPolicy(Base):
 
     def test_unrecognized_tags_reported(self):
         t = self.h.add_task("U02", "k1", "t", "master")
-        self.assertEqual(self.h.check_action(t, ["teleport"])["unrecognized_tags"], ["teleport"])
+        r = self.h.check_action(t, ["teleport"])
+        self.assertEqual(r["unrecognized_tags"], ["teleport"])
+        self.assertFalse(r["allowed"])  # fail closed: a typo such as "Paid" must not pass
+        self.assertFalse(self.h.check_action(t, ["Paid"])["allowed"])
+
+    def test_credential_denied_even_if_policy_flag_is_off(self):
+        self.h.load_registry(dict(EXAMPLE, policy=dict(EXAMPLE["policy"], no_credential_collection=False)))
+        t = self.h.add_task("U02", "k1", "t", "master")
+        self.assertFalse(self.h.check_action(t, ["credential"])["allowed"])
+
+    def test_nan_or_negative_cost_rejected(self):
+        t = self.h.add_task("U02", "k1", "t", "master")
+        for bad in (float("nan"), -1.0):
+            with self.assertRaises(HarnessError):
+                self.h.add_evidence(t, "synthetic", "dot", exit_code=0, cost_usd=bad)
+        self.assertTrue(self.h.audit_verify()["ok"])
+
+    def test_review_before_latest_run_does_not_count(self):
+        t = self.full_task()
+        self.assertTrue({x["id"]: x["ok"] for x in self.h.gates(t)["gates"]}["G2"])
+        self.run_live(t, run_id="run-2", out_text="changed result")  # new run nobody has reviewed
+        self.assertFalse({x["id"]: x["ok"] for x in self.h.gates(t)["gates"]}["G2"])
+        self.h.add_evidence(t, "review", "reviewer", verdict="pass")
+        self.assertTrue({x["id"]: x["ok"] for x in self.h.gates(t)["gates"]}["G2"])
+
+    def test_verified_needs_review_after_the_run(self):
+        t = self.h.add_task("U02", "k2", "t", "master")
+        self.h.add_evidence(t, "synthetic", "dot", exit_code=0)
+        self.h.move(t, "TESTED_SYNTHETIC", "dot")
+        self.h.add_evidence(t, "review", "reviewer", verdict="pass")  # before any run
+        self.run_live(t)
+        self.h.move(t, "EXECUTED", "dot")
+        with self.assertRaises(HarnessError):
+            self.h.move(t, "VERIFIED", "reviewer")
 
 
 class Audit(Base):
@@ -534,6 +619,61 @@ class Audit(Base):
         with self.assertRaises(HarnessError):
             self.h.add_task("NOPE", "k", "t", "master")
         self.assertEqual(self.h.audit_verify()["events"], before)
+
+    def test_removed_newest_records_caught_with_expected_head(self):
+        t = self.setup_records()
+        head = self.h.audit_verify()["head"]
+        # Cutting off the newest event and its row leaves a valid, shorter chain...
+        self.tamper("DELETE FROM approvals")
+        self.tamper("DELETE FROM events WHERE id = (SELECT MAX(id) FROM events)")
+        self.assertTrue(self.h.audit_verify()["ok"])
+        # ...but a head hash kept outside the database shows it.
+        r = self.h.audit_verify(expect_head=head)
+        self.assertFalse(r["ok"])
+        self.assertFalse(r["expected_head_found"])
+        # Records added after the kept head are fine.
+        self.h.approve(t, "account", "owner", "owner")
+        h2 = self.h.audit_verify()["head"]
+        self.h.add_task("U02", "k2", "t", "master")
+        self.assertTrue(self.h.audit_verify(expect_head=h2)["ok"])
+
+    def test_second_writer_waits_for_the_lock(self):
+        """While one writer is mid-transaction, another cannot read the log head and fork the chain."""
+        t = self.h.add_task("U02", "k1", "t", "master")
+        other = Harness(self.dir / "h.sqlite3")
+        other.db.execute("PRAGMA busy_timeout = 50")
+        try:
+            with self.h._write():
+                self.h.assign(t, "GPT", "master")
+                with self.assertRaises(sqlite3.OperationalError):
+                    other.assign(t, "DOT", "master")
+            other.assign(t, "DOT", "master")  # after the first commits, the second goes through
+        finally:
+            other.close()
+        r = self.h.audit_verify()
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.h.task(t)["assignee"], "DOT")
+
+    def test_error_inside_a_write_rolls_back(self):
+        """A failure after some rows are written leaves neither rows nor events behind."""
+        before = self.h.audit_verify()["events"]
+        real, calls = self.h._insert_task, []
+
+        def fail_on_second(*a, **kw):
+            calls.append(1)
+            if len(calls) == 2:
+                raise sqlite3.OperationalError("disk full (simulated)")
+            return real(*a, **kw)
+        self.h._insert_task = fail_on_second
+        with self.assertRaises(sqlite3.OperationalError):
+            self.h.import_tasks([{"unit": "U01", "key": "a", "title": "A"},
+                                 {"unit": "U01", "key": "b", "title": "B"}], "master")
+        self.h._insert_task = real
+        self.assertEqual(self.h.tasks(), [])
+        r = self.h.audit_verify()
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["events"], before)
+        self.h.add_task("U01", "a", "A", "master")  # the database is usable afterwards
 
 
 def make_fake_snapshot(base, tamper=False, nest=False):
@@ -593,6 +733,21 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(import_snapshot(self.h, zpath, "master")["units"], 3)
         self.assertEqual(import_snapshot(self.h, make_fake_snapshot(self.base / "n", nest=True), "master")["units"], 3)
 
+    def test_duplicate_lane_imports_nothing(self):
+        root = make_fake_snapshot(self.base)
+        lanes_file = root / "originals/HARNESS_22_LANE_REGISTER_20261213_1800.json"
+        lanes = json.loads(lanes_file.read_text(encoding="utf-8"))
+        lanes["lanes"].append(dict(lanes["lanes"][0]))
+        lanes_file.write_text(json.dumps(lanes), encoding="utf-8")
+        m = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        data = lanes_file.read_bytes()
+        m["files"]["originals/HARNESS_22_LANE_REGISTER_20261213_1800.json"] = {
+            "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+        (root / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+        with self.assertRaises(HarnessError):
+            import_snapshot(self.h, root, "master", with_lanes=True)
+        self.assertEqual((self.h.units(), self.h.tasks()), ([], []))
+
     def test_tampered_snapshot_imports_nothing(self):
         with self.assertRaises(HarnessError):
             import_snapshot(self.h, make_fake_snapshot(self.base, tamper=True), "master")
@@ -624,6 +779,24 @@ class Packet(unittest.TestCase):
         r = verify_packet(self.pk)
         self.assertEqual((r["ok"], r["failing"], r["unlisted"]), (False, ["data/rows.json"], ["extra.txt"]))
 
+    def test_malformed_manifest_is_a_clean_error(self):
+        (self.pk / "manifest.json").write_text('{"files": []}', encoding="utf-8")
+        with self.assertRaises(HarnessError):
+            verify_packet(self.pk)
+        (self.pk / "manifest.json").write_text('{"files": {"report.md": "abc"}}', encoding="utf-8")
+        with self.assertRaises(HarnessError):
+            verify_packet(self.pk)
+
+    def test_pycache_and_symlinks_are_not_silently_skipped(self):
+        make_manifest(self.pk)
+        (self.pk / "__pycache__").mkdir()
+        (self.pk / "__pycache__" / "t.txt").write_text("ghp_" + "a" * 36, encoding="utf-8")
+        r = verify_packet(self.pk)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["skipped_not_checked"], ["__pycache__/t.txt"])
+        with self.assertRaises(HarnessError):
+            make_manifest(self.pk, force=True)
+
     def test_secret_like_text_blocks_without_printing_it(self):
         (self.pk / "notes.txt").write_text("비밀번호: hunter2xyz\nkey AKIAABCDEFGHIJKLMNOP", encoding="utf-8")
         make_manifest(self.pk)
@@ -646,6 +819,13 @@ class Packet(unittest.TestCase):
 
 
 class Cli(unittest.TestCase):
+    def test_mistyped_db_is_not_created(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / "typo.sqlite3"
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(run(["--db", str(db), "audit"]), 2)
+            self.assertFalse(db.exists())
+
     def test_end_to_end(self):
         with tempfile.TemporaryDirectory() as d:
             db = str(Path(d) / "c.sqlite3")
@@ -654,13 +834,15 @@ class Cli(unittest.TestCase):
                 self.assertEqual(run(["--db", db, "import-registry", str(ROOT / "examples/registry.example.json")]), 0)
                 self.assertEqual(run(["--db", db, "task", "add", "--unit", "U02", "--key", "k", "--title", "t"]), 0)
                 self.assertEqual(run(["--db", db, "move", "--task", "1", "--to", "VERIFIED"]), 2)
-                self.assertEqual(run(["--db", db, "check-action", "--task", "1", "--tags", "paid"]), 0)
+                # Denied actions exit 1, so a script that only checks the exit code fails closed.
+                self.assertEqual(run(["--db", db, "check-action", "--task", "1", "--tags", "paid"]), 1)
                 self.assertEqual(run(["--db", db, "task", "add", "--unit", "U02", "--key", "lane:x-1", "--title", "t"]), 0)
                 self.assertEqual(run(["--db", db, "task", "group-lanes"]), 0)
                 self.assertEqual(run(["--db", db, "task", "assign", "1", "2", "--to", "GPT"]), 0)
                 self.assertEqual(run(["--db", db, "task", "group", "1", "--to", "misc"]), 0)
                 self.assertEqual(run(["--db", db, "task", "assign", "1", "99", "--to", "DOT"]), 2)
                 self.assertEqual(run(["--db", db, "audit"]), 0)
+                self.assertEqual(run(["--db", db, "audit", "--expect-head", "0" * 64]), 1)
             self.assertIn("not an allowed transition", out.getvalue())
 
 

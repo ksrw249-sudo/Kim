@@ -1,0 +1,310 @@
+"""Tests for the HARNESS central control engine. Synthetic data only."""
+import hashlib
+import io
+import json
+import sqlite3
+import tempfile
+import unittest
+import zipfile
+from contextlib import redirect_stdout
+from pathlib import Path
+
+from harness_core import Harness, HarnessError
+from harness_core.cli import run
+from harness_core.snapshot import import_snapshot
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLE = json.loads((ROOT / "examples/registry.example.json").read_text(encoding="utf-8"))
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.h = Harness(self.dir / "h.sqlite3")
+        self.h.load_registry(EXAMPLE)
+
+    def tearDown(self):
+        self.h.close()
+        self.tmp.cleanup()
+
+    def file(self, name, text):
+        p = self.dir / name
+        p.write_text(text, encoding="utf-8")
+        return p
+
+    def run_live(self, task, actor="dot", run_id="run-1", out_text="result", **kw):
+        return self.h.add_evidence(task, "live", actor, run_id=run_id, exit_code=0,
+                                   input_path=self.file("in.txt", "input"),
+                                   output_path=self.file(f"out-{run_id}.txt", out_text), **kw)
+
+
+class Registry(Base):
+    def test_units_loaded(self):
+        self.assertEqual([u["id"] for u in self.h.units()], ["U01", "U02", "X01"])
+        self.assertEqual(self.h.get_meta("mode"), "HOLD_READ_ONLY")
+
+    def test_mismatched_state_model_rejected(self):
+        bad = dict(EXAMPLE, state_model=["PREPARED", "DONE"])
+        with self.assertRaises(HarnessError):
+            self.h.load_registry(bad)
+
+
+class Tasks(Base):
+    def test_unknown_unit_and_duplicate_key(self):
+        with self.assertRaises(HarnessError):
+            self.h.add_task("NOPE", "k1", "t", "master")
+        self.h.add_task("U01", "k1", "t", "master")
+        with self.assertRaises(HarnessError):
+            self.h.add_task("U02", "k1", "other", "master")
+
+    def test_cannot_skip_states(self):
+        t = self.h.add_task("U02", "k1", "t", "master")
+        with self.assertRaises(HarnessError):
+            self.h.move(t, "VERIFIED", "master")
+        with self.assertRaises(HarnessError):
+            self.h.move(t, "EXECUTED", "master")
+
+    def test_synthetic_requires_passing_evidence(self):
+        t = self.h.add_task("U02", "k1", "t", "master")
+        self.h.add_evidence(t, "synthetic", "dot", exit_code=1)
+        with self.assertRaises(HarnessError):
+            self.h.move(t, "TESTED_SYNTHETIC", "dot")
+        self.h.add_evidence(t, "synthetic", "dot", exit_code=0)
+        self.assertEqual(self.h.move(t, "TESTED_SYNTHETIC", "dot")["to"], "TESTED_SYNTHETIC")
+
+    def test_verified_needs_independent_review(self):
+        t = self.h.add_task("U02", "k1", "t", "master")
+        self.h.add_evidence(t, "synthetic", "dot", exit_code=0)
+        self.h.move(t, "TESTED_SYNTHETIC", "dot")
+        self.run_live(t)
+        self.h.move(t, "EXECUTED", "dot")
+        self.h.add_evidence(t, "review", "dot", verdict="pass")  # self-review does not count
+        with self.assertRaises(HarnessError):
+            self.h.move(t, "VERIFIED", "dot")
+        self.h.add_evidence(t, "review", "reviewer", verdict="pass")
+        self.assertEqual(self.h.move(t, "VERIFIED", "reviewer")["to"], "VERIFIED")
+
+    def test_reason_required_for_block(self):
+        t = self.h.add_task("U02", "k1", "t", "master")
+        with self.assertRaises(HarnessError):
+            self.h.move(t, "BLOCKED", "master")
+        self.h.move(t, "BLOCKED", "master", reason="waiting for owner")
+        self.assertEqual(self.h.task(t)["reason"], "waiting for owner")
+
+
+class Evidence(Base):
+    def test_live_needs_run_id_and_exit_code(self):
+        t = self.h.add_task("U02", "k1", "t", "master")
+        with self.assertRaises(HarnessError):
+            self.h.add_evidence(t, "live", "dot", exit_code=0)
+        with self.assertRaises(HarnessError):
+            self.h.add_evidence(t, "live", "dot", run_id="r")
+
+    def test_run_id_unique(self):
+        t1 = self.h.add_task("U02", "k1", "t", "master")
+        t2 = self.h.add_task("U02", "k2", "t", "master")
+        self.run_live(t1, run_id="same")
+        with self.assertRaises(HarnessError):
+            self.run_live(t2, run_id="same")
+
+    def test_files_hashed_not_copied(self):
+        t = self.h.add_task("U02", "k1", "t", "master")
+        e = self.run_live(t, out_text="secret-ish content")
+        row = self.h.evidence(t)[0]
+        self.assertEqual(row["id"], e)
+        self.assertEqual(row["output_sha256"], hashlib.sha256(b"secret-ish content").hexdigest())
+        raw = (self.dir / "h.sqlite3").read_bytes()
+        self.assertNotIn(b"secret-ish content", raw)
+
+    def test_supersede_hides_old_evidence(self):
+        t = self.h.add_task("U02", "k1", "t", "master")
+        old = self.h.add_evidence(t, "synthetic", "dot", exit_code=0)
+        self.h.add_evidence(t, "synthetic", "dot", exit_code=1, supersedes=old, note="rerun failed")
+        with self.assertRaises(HarnessError):
+            self.h.move(t, "TESTED_SYNTHETIC", "dot")
+        self.assertEqual(len(self.h.evidence(t, include_superseded=True)), 2)
+
+
+class GatesAndPolicy(Base):
+    def full_task(self):
+        t = self.h.add_task("U02", "k1", "t", "master")
+        self.h.add_evidence(t, "synthetic", "dot", exit_code=0)
+        self.h.move(t, "TESTED_SYNTHETIC", "dot")
+        self.run_live(t, route="local-offline", manifest_sha256="a" * 64, cost_usd=0.0)
+        self.h.move(t, "EXECUTED", "dot")
+        self.h.add_evidence(t, "review", "reviewer", verdict="pass")
+        self.h.move(t, "VERIFIED", "reviewer")
+        return t
+
+    def test_gates_progressively(self):
+        t = self.full_task()
+        g = {x["id"]: x["ok"] for x in self.h.gates(t)["gates"]}
+        self.assertTrue(g["G1"] and g["G2"] and g["G3"] and g["G5"])
+        self.assertFalse(g["G4"] or g["G6"] or g["G7"])
+        self.assertFalse(self.h.gates(t)["release_ready"])
+        self.h.approve(t, "account", "owner", "owner")
+        self.h.add_evidence(t, "rollback", "dot", note="backup at local/backup-1")
+        self.h.approve(t, "release", "owner", "owner")
+        self.assertTrue(self.h.gates(t)["release_ready"])
+
+    def test_release_approval_must_come_from_owner(self):
+        t = self.full_task()
+        self.h.approve(t, "account", "owner", "owner")
+        self.h.add_evidence(t, "rollback", "dot")
+        self.h.approve(t, "release", "dot", "operator")
+        self.assertFalse(self.h.gates(t)["release_ready"])
+
+    def test_duplicate_output_fails_g5(self):
+        t1 = self.h.add_task("U02", "k1", "t", "master")
+        t2 = self.h.add_task("U02", "k2", "t", "master")
+        self.run_live(t1, run_id="r1", out_text="same output")
+        self.run_live(t2, run_id="r2", out_text="same output")
+        g = {x["id"]: x["ok"] for x in self.h.gates(t2)["gates"]}
+        self.assertFalse(g["G5"])
+
+    def test_policy_denies_and_owner_can_unlock(self):
+        t = self.h.add_task("U02", "k1", "t", "master")
+        r = self.h.check_action(t, ["paid", "publish"])
+        self.assertFalse(r["allowed"])
+        self.assertEqual({d["tag"] for d in r["denied"]}, {"paid", "publish"})
+        self.h.approve(t, "action:paid", "dot", "operator")  # not an owner
+        self.assertFalse(self.h.check_action(t, ["paid"])["allowed"])
+        self.h.approve(t, "action:paid", "owner", "owner")
+        self.assertTrue(self.h.check_action(t, ["paid"])["allowed"])
+
+    def test_credential_collection_never_allowed(self):
+        t = self.h.add_task("U02", "k1", "t", "master")
+        self.h.approve(t, "action:credential", "owner", "owner")
+        self.assertFalse(self.h.check_action(t, ["credential"])["allowed"])
+
+    def test_unrecognized_tags_reported(self):
+        t = self.h.add_task("U02", "k1", "t", "master")
+        self.assertEqual(self.h.check_action(t, ["teleport"])["unrecognized_tags"], ["teleport"])
+
+
+class Audit(Base):
+    def tamper(self, sql):
+        con = sqlite3.connect(self.dir / "h.sqlite3")
+        changed = con.execute(sql).rowcount
+        con.commit(); con.close()
+        self.assertEqual(changed, 1, "tamper statement must change exactly one row")
+
+    def setup_records(self):
+        t = self.h.add_task("U02", "k1", "t", "master")
+        self.h.add_evidence(t, "synthetic", "dot", exit_code=0)
+        self.h.move(t, "TESTED_SYNTHETIC", "dot")
+        self.h.approve(t, "account", "owner", "owner")
+        self.assertTrue(self.h.audit_verify()["ok"])
+        return t
+
+    def test_edited_event_breaks_chain(self):
+        self.setup_records()
+        self.tamper("UPDATE events SET payload = replace(payload, '\"exit_code\":0', '\"exit_code\":1') "
+                    "WHERE kind = 'evidence.add'")
+        r = self.h.audit_verify()
+        self.assertFalse(r["ok"])
+        self.assertIn("broken_at_event", r)
+
+    def test_edited_tables_detected_by_replay(self):
+        t = self.setup_records()
+        self.tamper(f"UPDATE tasks SET state = 'VERIFIED' WHERE id = {t}")
+        self.assertIn(f"tasks {t} differs from the event log", self.h.audit_verify()["mismatches"])
+
+    def test_inserted_approval_detected(self):
+        t = self.setup_records()
+        self.tamper(f"INSERT INTO approvals (task_id, scope, approver, role, created_at) "
+                    f"VALUES ({t}, 'release', 'owner', 'owner', 'x')")
+        self.assertFalse(self.h.audit_verify()["ok"])
+
+    def test_edited_policy_detected(self):
+        self.setup_records()
+        self.tamper("UPDATE meta SET value = '{}' WHERE key = 'policy'")
+        self.assertIn("meta differs from the event log", self.h.audit_verify()["mismatches"])
+
+    def test_failed_request_leaves_no_event(self):
+        before = self.h.audit_verify()["events"]
+        with self.assertRaises(HarnessError):
+            self.h.add_task("NOPE", "k", "t", "master")
+        self.assertEqual(self.h.audit_verify()["events"], before)
+
+
+def make_fake_snapshot(base, tamper=False, nest=False):
+    """Write a small snapshot with the same layout as the real one."""
+    files = {
+        "config/operating_rules.json": {
+            "mode": "HOLD_READ_ONLY", "policy": EXAMPLE["policy"], "state_model": EXAMPLE["state_model"],
+            "release_gates": EXAMPLE["release_gates"]},
+        "originals/HARNESS_BUSINESS_INTEGRATION_V3_20261216.json": {
+            "units": [{"id": "H01", "name": "Fake Central", "scope": "s", "route": "r", "external_connection": "not_tested"},
+                      {"id": "H02", "name": "Fake Unit", "scope": "s", "route": None, "external_connection": "not_tested"}],
+            "portfolio_extensions": [{"id": "EXT", "name": "Fake Ext", "status": "offline"}]},
+        "originals/HARNESS_22_LANE_REGISTER_20261213_1800.json": {
+            "lanes": [{"lane_id": "lane-a", "task": "A", "state": "verified_complete"},
+                      {"lane_id": "lane-b", "task": "B", "state": "recovery_due"}]},
+    }
+    root = base / ("outer/snap" if nest else "snap")
+    manifest = {"schema": "fake", "files": {}}
+    for rel, obj in files.items():
+        data = json.dumps(obj).encode()
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(data)
+        manifest["files"][rel] = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+    (root / "manifest.json").write_text(json.dumps(manifest))
+    if tamper:
+        p = root / "config/operating_rules.json"
+        p.write_bytes(p.read_bytes() + b" ")
+    return base / "outer" if nest else root
+
+
+class Snapshot(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.h = Harness(self.base / "h.sqlite3")
+
+    def tearDown(self):
+        self.h.close()
+        self.tmp.cleanup()
+
+    def test_import_folder_with_lanes_as_unknown(self):
+        r = import_snapshot(self.h, make_fake_snapshot(self.base), "master", with_lanes=True)
+        self.assertEqual((r["units"], r["lanes_added"]), (3, 2))
+        self.assertEqual({t["state"] for t in self.h.tasks()}, {"UNKNOWN"})
+        self.assertEqual({t["unit_id"] for t in self.h.tasks()}, {"H01"})
+        again = import_snapshot(self.h, make_fake_snapshot(self.base / "x"), "master", with_lanes=True)
+        self.assertEqual(again["lanes_added"], 0)
+
+    def test_import_zip_and_nested_folder(self):
+        root = make_fake_snapshot(self.base)
+        zpath = self.base / "snap.zip"
+        with zipfile.ZipFile(zpath, "w") as z:
+            for f in root.rglob("*"):
+                if f.is_file():
+                    z.write(f, "SNAP/" + f.relative_to(root).as_posix())
+        self.assertEqual(import_snapshot(self.h, zpath, "master")["units"], 3)
+        self.assertEqual(import_snapshot(self.h, make_fake_snapshot(self.base / "n", nest=True), "master")["units"], 3)
+
+    def test_tampered_snapshot_imports_nothing(self):
+        with self.assertRaises(HarnessError):
+            import_snapshot(self.h, make_fake_snapshot(self.base, tamper=True), "master")
+        self.assertEqual(self.h.units(), [])
+        self.assertEqual(self.h.audit_verify()["events"], 0)
+
+
+class Cli(unittest.TestCase):
+    def test_end_to_end(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = str(Path(d) / "c.sqlite3")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(run(["--db", db, "import-registry", str(ROOT / "examples/registry.example.json")]), 0)
+                self.assertEqual(run(["--db", db, "task", "add", "--unit", "U02", "--key", "k", "--title", "t"]), 0)
+                self.assertEqual(run(["--db", db, "move", "--task", "1", "--to", "VERIFIED"]), 2)
+                self.assertEqual(run(["--db", db, "check-action", "--task", "1", "--tags", "paid"]), 0)
+                self.assertEqual(run(["--db", db, "audit"]), 0)
+            self.assertIn("not an allowed transition", out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

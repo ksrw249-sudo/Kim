@@ -1,0 +1,118 @@
+"""Command line for the HARNESS central control engine.
+
+Database location: --db, else the HARNESS_DB environment variable, else
+local/harness.sqlite3 (the local/ folder is git-ignored so business data stays
+out of the repository).
+"""
+import argparse
+import json
+import os
+import sys
+
+from .engine import Harness, HarnessError
+from .snapshot import import_snapshot
+from .states import STATES
+
+
+def _out(obj):
+    print(json.dumps(obj, ensure_ascii=False, indent=2))
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="python -m harness_core", description="HARNESS central control engine")
+    p.add_argument("--db", default=os.environ.get("HARNESS_DB", "local/harness.sqlite3"))
+    p.add_argument("--actor", default=os.environ.get("HARNESS_ACTOR", "master"), help="who is acting")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("init", help="create the database")
+    r = sub.add_parser("import-registry", help="load a registry JSON file")
+    r.add_argument("file")
+    s = sub.add_parser("import-snapshot", help="verify and load a HARNESS snapshot folder or ZIP")
+    s.add_argument("source")
+    s.add_argument("--with-lanes", action="store_true", help="also add lanes as UNKNOWN tasks")
+    sub.add_parser("units", help="list units")
+
+    t = sub.add_parser("task", help="task commands")
+    ts = t.add_subparsers(dest="sub", required=True)
+    a = ts.add_parser("add"); a.add_argument("--unit", required=True); a.add_argument("--key", required=True)
+    a.add_argument("--title", required=True)
+    ls = ts.add_parser("list"); ls.add_argument("--unit"); ls.add_argument("--state", choices=STATES)
+    sh = ts.add_parser("show"); sh.add_argument("id", type=int)
+
+    e = sub.add_parser("evidence", help="record evidence for a task (files are hashed, not copied)")
+    e.add_argument("--task", type=int, required=True)
+    e.add_argument("--kind", required=True, choices=["synthetic", "report", "live", "review", "rollback"])
+    e.add_argument("--run-id"); e.add_argument("--exit-code", type=int)
+    e.add_argument("--input", dest="input_path"); e.add_argument("--output", dest="output_path")
+    e.add_argument("--route"); e.add_argument("--manifest-sha256"); e.add_argument("--cost-usd", type=float)
+    e.add_argument("--verdict", choices=["pass", "fail"]); e.add_argument("--note")
+    e.add_argument("--supersedes", type=int)
+
+    ap = sub.add_parser("approve", help="record an approval")
+    ap.add_argument("--task", type=int, required=True); ap.add_argument("--scope", required=True)
+    ap.add_argument("--role", required=True); ap.add_argument("--note")
+
+    m = sub.add_parser("move", help="change a task's state (evidence rules apply)")
+    m.add_argument("--task", type=int, required=True); m.add_argument("--to", required=True, choices=STATES)
+    m.add_argument("--reason")
+
+    g = sub.add_parser("gates", help="check the seven release gates for a task")
+    g.add_argument("--task", type=int, required=True)
+    c = sub.add_parser("check-action", help="check an action against the policy")
+    c.add_argument("--task", type=int, required=True)
+    c.add_argument("--tags", required=True, help="comma separated, e.g. paid,publish")
+
+    sub.add_parser("status", help="summary by state and unit")
+    sub.add_parser("audit", help="verify the hash-chained event log")
+    return p
+
+
+def run(argv=None):
+    args = build_parser().parse_args(argv)
+    h = Harness(args.db)
+    try:
+        if args.cmd == "init":
+            _out({"db": str(h.path), "ok": True})
+        elif args.cmd == "import-registry":
+            with open(args.file, encoding="utf-8") as f:
+                _out(h.load_registry(json.load(f), actor=args.actor))
+        elif args.cmd == "import-snapshot":
+            _out(import_snapshot(h, args.source, args.actor, with_lanes=args.with_lanes))
+        elif args.cmd == "units":
+            _out(h.units())
+        elif args.cmd == "task":
+            if args.sub == "add":
+                _out({"task": h.add_task(args.unit, args.key, args.title, args.actor)})
+            elif args.sub == "list":
+                _out(h.tasks(args.unit, args.state))
+            else:
+                _out({"task": h.task(args.id), "evidence": h.evidence(args.id, include_superseded=True),
+                      "approvals": h.approvals(args.id)})
+        elif args.cmd == "evidence":
+            fields = {k: getattr(args, k) for k in ("run_id", "exit_code", "input_path", "output_path", "route",
+                                                     "manifest_sha256", "cost_usd", "verdict", "note", "supersedes")}
+            _out({"evidence": h.add_evidence(args.task, args.kind, args.actor, **fields)})
+        elif args.cmd == "approve":
+            _out({"approval": h.approve(args.task, args.scope, args.actor, args.role, args.note)})
+        elif args.cmd == "move":
+            _out(h.move(args.task, args.to, args.actor, args.reason))
+        elif args.cmd == "gates":
+            _out(h.gates(args.task))
+        elif args.cmd == "check-action":
+            _out(h.check_action(args.task, [t.strip() for t in args.tags.split(",") if t.strip()]))
+        elif args.cmd == "status":
+            _out(h.status())
+        elif args.cmd == "audit":
+            res = h.audit_verify()
+            _out(res)
+            return 0 if res["ok"] else 1
+        return 0
+    except (HarnessError, OSError, ValueError, KeyError) as exc:
+        _out({"ok": False, "error": type(exc).__name__, "message": str(exc)})
+        return 2
+    finally:
+        h.close()
+
+
+def main():
+    sys.exit(run())

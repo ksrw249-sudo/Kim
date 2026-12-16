@@ -1,1 +1,8 @@
 # Kim
+
+## HARNESS
+
+- `harness_core/` — 중앙 관제 엔진(H01) v0.1. 업무 상태·증거·승인·릴리스 조건 관리. 설명: [harness_core/README_KO.md](harness_core/README_KO.md)
+- `.claude/skills/` — HARNESS 작업 스킬과 Trendcore 후보 목록(연구 전용)
+
+실제 사업 데이터와 스냅샷은 저장소에 넣지 않습니다(`.gitignore`의 `local/` 등).

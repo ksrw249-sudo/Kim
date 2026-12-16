@@ -1,0 +1,98 @@
+# HARNESS 중앙 관제 엔진 (H01) v0.1
+
+하네스 운영 규칙을 코드로 지키게 하는 중앙 관제 엔진입니다. 업무(task)의 상태, 증거, 승인, 릴리스 조건을 한 곳에서 관리합니다.
+
+- Python 3.10 이상, 표준 라이브러리만 사용 (설치할 것 없음)
+- 네트워크 호출 없음, 외부 API·비용 없음
+- 데이터는 SQLite 파일 하나 (기본 `local/harness.sqlite3`, 저장소에 올라가지 않음)
+
+## 엔진이 막아 주는 것
+
+| 규칙 | 엔진 동작 |
+|---|---|
+| 증거 없이 완료 보고 금지 | 상태는 정해진 순서로만 이동. 다음 단계에 필요한 증거가 없으면 거부 |
+| 독립 검수 | `VERIFIED`는 실행한 사람과 **다른 사람**의 통과 검수가 있어야 가능 |
+| 원본·이력 보존 | 증거와 승인은 추가만 가능. 정정은 새 기록이 옛 기록을 대체(`supersedes`) |
+| 위조 탐지 | 모든 변경을 해시 사슬 기록에 남기고, `audit`가 기록을 재생해 표와 대조 |
+| 정책 | 유료 호출·외부 발행·네이버 등은 기본 차단. 소유자 승인으로만 해제. 자격 증명 수집은 승인해도 불가 |
+| 중복 금지 | 같은 작업 키, 같은 실행 ID 거부. 다른 작업과 결과물이 같으면 G5 실패 |
+| 파일 보호 | 증거 파일은 해시만 기록하고 내용은 복사하지 않음 |
+| 스냅샷 무결성 | manifest 해시가 하나라도 틀리면 아무것도 불러오지 않음 |
+
+## 상태 단계
+
+```
+PREPARED ──합성 시험(exit 0)──▶ TESTED_SYNTHETIC ──▶ INSTALLED_REPORTED ──▶ EXECUTED ──독립 검수──▶ VERIFIED
+                                         └──────────── 실제 실행 증거 ───────────▶┘
+어느 단계에서든 ▶ BLOCKED / UNKNOWN (사유 필수)
+```
+
+| 이동 대상 | 필요한 증거 |
+|---|---|
+| `TESTED_SYNTHETIC` | `synthetic` 증거, exit 0 |
+| `INSTALLED_REPORTED` | `report` 증거 |
+| `EXECUTED` | `live` 증거 (실행 ID, 종료 코드) |
+| `VERIFIED` | exit 0인 `live` 증거 + 실행자가 아닌 사람의 `review` 통과 |
+| `PREPARED`·`BLOCKED`·`UNKNOWN` | 사유(`--reason`) |
+
+## 릴리스 조건 7개 (`gates`)
+
+| ID | 조건 | 엔진 판정 기준 |
+|---|---|---|
+| G1 | 같은 실행의 입력·실행·출력·종료 코드 | `live` 증거에 실행 ID, 입력 해시, 출력 해시, exit 0 |
+| G2 | 독립 검수 | 실행자와 다른 사람의 `review` 통과 |
+| G3 | 실제 경로와 manifest 해시 | `live` 증거에 `--route`, `--manifest-sha256` |
+| G4 | 승인 계정·추가 비용 0 | `--cost-usd 0` 그리고 `account` 승인 |
+| G5 | 중복 없음 | 다른 작업에 같은 결과물 해시가 없음 |
+| G6 | 백업·롤백 | `rollback` 증거 |
+| G7 | 소유자 승인 | 역할 `owner`의 `release` 승인 |
+
+`release_ready`는 상태가 `VERIFIED`이고 7개가 모두 통과할 때만 `true`입니다.
+
+## 사용법 (PowerShell 예시)
+
+저장소 폴더에서 실행합니다. `--actor`는 누가 한 일인지 기록합니다.
+
+```powershell
+# 1. 실제 스냅샷 불러오기 (manifest 검증 후, lane 22개는 UNKNOWN으로 등록)
+python -m harness_core import-snapshot "HARNESS_MASTER_SNAPSHOT_20261216.zip" --with-lanes
+python -m harness_core status
+
+# (실제 데이터 없이 시험할 때)
+python -m harness_core --db local\demo.sqlite3 import-registry examples\registry.example.json
+
+# 2. 업무 등록과 진행
+python -m harness_core task add --unit H01 --key example-1 --title "예시 업무 1"   # 출력된 task 번호를 아래에 사용
+python -m harness_core --actor dot evidence --task 23 --kind synthetic --exit-code 0 --note "unittest 12/12"
+python -m harness_core --actor dot move --task 23 --to TESTED_SYNTHETIC
+python -m harness_core --actor dot evidence --task 23 --kind live --run-id RUN-20261217-01 --exit-code 0 `
+    --input data\fixture.json --output out\result.json --route local-offline --manifest-sha256 <해시> --cost-usd 0
+python -m harness_core --actor dot move --task 23 --to EXECUTED
+python -m harness_core --actor reviewer evidence --task 23 --kind review --verdict pass
+python -m harness_core --actor reviewer move --task 23 --to VERIFIED
+
+# 3. 릴리스 판단
+python -m harness_core gates --task 23
+python -m harness_core --actor owner approve --task 23 --scope release --role owner
+
+# 4. 정책 확인, 감사
+python -m harness_core check-action --task 23 --tags paid,publish
+python -m harness_core audit
+```
+
+DB 위치는 `--db` 또는 환경 변수 `HARNESS_DB`로 바꿀 수 있습니다.
+
+## 테스트
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+26개 테스트는 모두 가짜 데이터만 씁니다. 위조 탐지(기록·표·정책 변조), 스냅샷 변조 거부, ZIP·이중 폴더 불러오기를 포함합니다.
+
+## 한계 (v0.1)
+
+- **기록 도구입니다.** 이 엔진은 일을 직접 실행하지 않습니다. 실행 결과를 증거로 받아 규칙대로 상태를 관리합니다.
+- **신원 확인이 없습니다.** `--actor`와 `--role`은 입력한 값을 그대로 믿습니다. 독립 검수와 소유자 승인의 진짜 여부는 운영 절차로 보장해야 합니다.
+- **DB 파일 전체 삭제·교체는 막지 못합니다.** 감사 기능은 DB 안의 변조만 잡습니다. 백업 보관이 필요합니다.
+- **AI 연동, 자동화 일정, PC 노드 연결은 아직 없습니다.**

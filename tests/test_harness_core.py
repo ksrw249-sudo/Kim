@@ -93,6 +93,40 @@ class Tasks(Base):
         self.assertEqual(self.h.task(t)["reason"], "waiting for owner")
 
 
+class AssignAndImport(Base):
+    ITEMS = [
+        {"unit": "U01", "key": "a", "title": "A", "assignee": "MASTER"},
+        {"unit": "U02", "key": "b", "title": "B", "assignee": "DOT", "state": "UNKNOWN", "reason": "status not verified"},
+        {"unit": "X01", "key": "c", "title": "C"},
+    ]
+
+    def test_import_and_skip_existing(self):
+        self.assertEqual(self.h.import_tasks(self.ITEMS, "master"), {"added": 3, "skipped_existing": 0})
+        self.assertEqual(self.h.import_tasks(self.ITEMS, "master"), {"added": 0, "skipped_existing": 3})
+        self.assertEqual([t["key"] for t in self.h.tasks(assignee="DOT")], ["b"])
+        self.assertEqual(self.h.status()["by_assignee"], {"MASTER": 1, "DOT": 1, "UNASSIGNED": 1})
+
+    def test_import_is_all_or_nothing(self):
+        bad = self.ITEMS + [{"unit": "NOPE", "key": "d", "title": "D"},
+                            {"unit": "U01", "key": "a", "title": "dup in file"},
+                            {"unit": "U01", "key": "e", "title": "E", "state": "VERIFIED"},
+                            {"unit": "U01", "key": "f", "title": "F", "state": "UNKNOWN"}]
+        with self.assertRaises(HarnessError) as cm:
+            self.h.import_tasks(bad, "master")
+        for frag in ("unknown unit NOPE", "duplicate key in file a", "start as PREPARED or UNKNOWN", "UNKNOWN needs"):
+            self.assertIn(frag, str(cm.exception))
+        self.assertEqual(self.h.tasks(), [])
+
+    def test_assign_is_logged_and_replayed(self):
+        self.h.import_tasks(self.ITEMS, "master")
+        r = self.h.assign(3, "GPT", "master")
+        self.assertEqual((r["from"], r["to"]), (None, "GPT"))
+        self.assertTrue(self.h.audit_verify()["ok"])
+        con = sqlite3.connect(self.dir / "h.sqlite3")
+        con.execute("UPDATE tasks SET assignee = 'EVE' WHERE id = 3"); con.commit(); con.close()
+        self.assertIn("tasks 3 differs from the event log", self.h.audit_verify()["mismatches"])
+
+
 class Evidence(Base):
     def test_live_needs_run_id_and_exit_code(self):
         t = self.h.add_task("U02", "k1", "t", "master")

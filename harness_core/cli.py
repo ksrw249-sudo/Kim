@@ -31,12 +31,16 @@ def build_parser():
     s.add_argument("source")
     s.add_argument("--with-lanes", action="store_true", help="also add lanes as UNKNOWN tasks")
     sub.add_parser("units", help="list units")
+    it = sub.add_parser("import-tasks", help="add tasks from a JSON list (existing keys skipped)")
+    it.add_argument("file")
 
     t = sub.add_parser("task", help="task commands")
     ts = t.add_subparsers(dest="sub", required=True)
     a = ts.add_parser("add"); a.add_argument("--unit", required=True); a.add_argument("--key", required=True)
-    a.add_argument("--title", required=True)
+    a.add_argument("--title", required=True); a.add_argument("--assignee")
     ls = ts.add_parser("list"); ls.add_argument("--unit"); ls.add_argument("--state", choices=STATES)
+    ls.add_argument("--assignee")
+    asg = ts.add_parser("assign"); asg.add_argument("id", type=int); asg.add_argument("--to", required=True)
     sh = ts.add_parser("show"); sh.add_argument("id", type=int)
 
     e = sub.add_parser("evidence", help="record evidence for a task (files are hashed, not copied)")
@@ -80,11 +84,16 @@ def run(argv=None):
             _out(import_snapshot(h, args.source, args.actor, with_lanes=args.with_lanes))
         elif args.cmd == "units":
             _out(h.units())
+        elif args.cmd == "import-tasks":
+            with open(args.file, encoding="utf-8") as f:
+                _out(h.import_tasks(json.load(f), args.actor))
         elif args.cmd == "task":
             if args.sub == "add":
-                _out({"task": h.add_task(args.unit, args.key, args.title, args.actor)})
+                _out({"task": h.add_task(args.unit, args.key, args.title, args.actor, assignee=args.assignee)})
             elif args.sub == "list":
-                _out(h.tasks(args.unit, args.state))
+                _out(h.tasks(args.unit, args.state, args.assignee))
+            elif args.sub == "assign":
+                _out(h.assign(args.id, args.to, args.actor))
             else:
                 _out({"task": h.task(args.id), "evidence": h.evidence(args.id, include_superseded=True),
                       "approvals": h.approvals(args.id)})

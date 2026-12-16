@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS units (
   scope TEXT, route TEXT, external_connection TEXT);
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
-  unit_id TEXT NOT NULL REFERENCES units(id), title TEXT NOT NULL,
+  unit_id TEXT NOT NULL REFERENCES units(id), title TEXT NOT NULL, assignee TEXT,
   state TEXT NOT NULL, reason TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS evidence (
   id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
@@ -110,13 +110,18 @@ class Harness:
                         meta[key] = _canon(p["registry"][key])
             elif e["kind"] == "task.add":
                 tasks[p["id"]] = {"id": p["id"], "key": p["key"], "unit_id": p["unit"], "title": p["title"],
-                                  "state": p["state"], "reason": p["reason"], "created_at": e["at"],
+                                  "assignee": p.get("assignee"), "state": p["state"], "reason": p["reason"], "created_at": e["at"],
                                   "updated_at": e["at"]}
             elif e["kind"] == "task.move":
                 t = tasks.get(p["task"])
                 if t is None or t["state"] != p["from"]:
                     return [f"event {e['id']}: move from a state the log does not show"]
                 t.update(state=p["to"], reason=p["reason"], updated_at=e["at"])
+            elif e["kind"] == "task.assign":
+                t = tasks.get(p["task"])
+                if t is None:
+                    return [f"event {e['id']}: assign for a task the log does not show"]
+                t.update(assignee=p["to"], updated_at=e["at"])
             elif e["kind"] == "evidence.add":
                 evidence[p["id"]] = {"id": p["id"], "task_id": p["task"], "kind": p["kind"], "actor": e["actor"],
                                      **{k: p[k] for k in _EVIDENCE_FIELDS}, "created_at": e["at"]}
@@ -168,7 +173,7 @@ class Harness:
         return [dict(r) for r in self.db.execute("SELECT * FROM units ORDER BY id")]
 
     # ---------- tasks ----------
-    def add_task(self, unit_id, key, title, actor, state=S.PREPARED, reason=None):
+    def add_task(self, unit_id, key, title, actor, state=S.PREPARED, reason=None, assignee=None):
         if state not in (S.PREPARED, S.UNKNOWN):
             raise HarnessError("new tasks start as PREPARED or UNKNOWN")
         if state == S.UNKNOWN and not reason:
@@ -180,11 +185,44 @@ class Harness:
         at = self._clock()
         with self.db:
             cur = self.db.execute(
-                "INSERT INTO tasks (key, unit_id, title, state, reason, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
-                (key, unit_id, title, state, reason, at, at))
+                "INSERT INTO tasks (key, unit_id, title, assignee, state, reason, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?)", (key, unit_id, title, assignee, state, reason, at, at))
             self._log(actor, "task.add", {"id": cur.lastrowid, "key": key, "unit": unit_id, "title": title,
-                                          "state": state, "reason": reason}, at=at)
+                                          "assignee": assignee, "state": state, "reason": reason}, at=at)
         return cur.lastrowid
+
+    def assign(self, task_id, assignee, actor):
+        t = self.task(task_id)
+        at = self._clock()
+        with self.db:
+            self.db.execute("UPDATE tasks SET assignee = ?, updated_at = ? WHERE id = ?", (assignee, at, task_id))
+            self._log(actor, "task.assign", {"task": task_id, "from": t["assignee"], "to": assignee}, at=at)
+        return {"task": task_id, "from": t["assignee"], "to": assignee}
+
+    def import_tasks(self, items, actor):
+        """Add many tasks at once. Everything is checked first; existing keys are skipped."""
+        existing = {t["key"] for t in self.tasks()}
+        units = {u["id"] for u in self.units()}
+        seen, errors = set(), []
+        for i, it in enumerate(items):
+            key = it.get("key")
+            if not key or not it.get("title") or not it.get("unit"):
+                errors.append(f"item {i}: needs unit, key and title")
+            elif it["unit"] not in units:
+                errors.append(f"item {i}: unknown unit {it['unit']}")
+            elif key in seen:
+                errors.append(f"item {i}: duplicate key in file {key}")
+            elif it.get("state", S.PREPARED) not in (S.PREPARED, S.UNKNOWN):
+                errors.append(f"item {i}: new tasks start as PREPARED or UNKNOWN")
+            elif it.get("state") == S.UNKNOWN and not it.get("reason"):
+                errors.append(f"item {i}: UNKNOWN needs a reason")
+            seen.add(key)
+        if errors:
+            raise HarnessError("nothing imported; " + "; ".join(errors))
+        added = [self.add_task(it["unit"], it["key"], it["title"], actor, state=it.get("state", S.PREPARED),
+                               reason=it.get("reason"), assignee=it.get("assignee"))
+                 for it in items if it["key"] not in existing]
+        return {"added": len(added), "skipped_existing": len(items) - len(added)}
 
     def task(self, task_id):
         r = self.db.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
@@ -192,12 +230,14 @@ class Harness:
             raise HarnessError(f"no task {task_id}")
         return dict(r)
 
-    def tasks(self, unit_id=None, state=None):
+    def tasks(self, unit_id=None, state=None, assignee=None):
         q, args = "SELECT * FROM tasks WHERE 1=1", []
         if unit_id:
             q += " AND unit_id = ?"; args.append(unit_id)
         if state:
             q += " AND state = ?"; args.append(state)
+        if assignee:
+            q += " AND assignee = ?"; args.append(assignee)
         return [dict(r) for r in self.db.execute(q + " ORDER BY id", args)]
 
     # ---------- evidence ----------
@@ -345,6 +385,8 @@ class Harness:
         for counts in by_unit.values():
             for s, n in counts.items():
                 totals[s] += n
+        by_assignee = {r["a"] or "UNASSIGNED": r["n"] for r in self.db.execute(
+            "SELECT assignee a, COUNT(*) n FROM tasks GROUP BY assignee")}
         return {"mode": self.get_meta("mode"), "units": len(self.units()), "tasks": sum(totals.values()),
-                "by_state": totals, "by_unit": by_unit, "audit": self.audit_verify(),
+                "by_state": totals, "by_unit": by_unit, "by_assignee": by_assignee, "audit": self.audit_verify(),
                 "live_check_performed": False}

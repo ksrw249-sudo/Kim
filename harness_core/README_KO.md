@@ -1,4 +1,4 @@
-# HARNESS 중앙 관제 엔진 (H01) v0.1
+# HARNESS 중앙 관제 엔진 (H01) v0.2
 
 하네스 운영 규칙을 코드로 지키게 하는 중앙 관제 엔진입니다. 업무(task)의 상태, 증거, 승인, 릴리스 조건을 한 곳에서 관리합니다.
 
@@ -61,8 +61,10 @@ python -m harness_core status
 # (실제 데이터 없이 시험할 때)
 python -m harness_core --db local\demo.sqlite3 import-registry examples\registry.example.json
 
-# 2. 업무 등록과 진행
-python -m harness_core task add --unit H01 --key example-1 --title "예시 업무 1"   # 출력된 task 번호를 아래에 사용
+# 2. 업무 등록과 진행 (--assignee: USER, MASTER, GPT, DOT, PICKLE 등. docs/HARNESS_ROLES_KO.md 참고)
+python -m harness_core import-tasks local\tasks.json          # 여러 업무 한 번에 (이미 있는 키는 건너뜀)
+python -m harness_core task list --assignee DOT
+python -m harness_core task add --unit H01 --key example-1 --title "예시 업무 1" --assignee MASTER   # 출력된 task 번호를 아래에 사용
 python -m harness_core --actor dot evidence --task 23 --kind synthetic --exit-code 0 --note "unittest 12/12"
 python -m harness_core --actor dot move --task 23 --to TESTED_SYNTHETIC
 python -m harness_core --actor dot evidence --task 23 --kind live --run-id RUN-20261217-01 --exit-code 0 `
@@ -88,7 +90,7 @@ DB 위치는 `--db` 또는 환경 변수 `HARNESS_DB`로 바꿀 수 있습니다
 python -m unittest discover -s tests -v
 ```
 
-26개 테스트는 모두 가짜 데이터만 씁니다. 위조 탐지(기록·표·정책 변조), 스냅샷 변조 거부, ZIP·이중 폴더 불러오기를 포함합니다.
+29개 테스트는 모두 가짜 데이터만 씁니다. 위조 탐지(기록·표·정책 변조), 스냅샷 변조 거부, ZIP·이중 폴더 불러오기를 포함합니다.
 
 ## 한계 (v0.1)
 

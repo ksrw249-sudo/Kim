@@ -1,0 +1,59 @@
+﻿id,category,topic,guide_url,index_url,evidence,installation,license
+001,DEV,"Claude rules, Superpowers, Chrome DevTools, memory, review",https://www.trendcore.co.kr/guide/001,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+002,DESIGN,"Awesome Design, image-to-code, Taste, agent browser, UI review",https://www.trendcore.co.kr/guide/002,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+003,CORE,Ruflo orchestration,https://www.trendcore.co.kr/guide/003,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+004,RESEARCH,AI revenue case study,https://www.trendcore.co.kr/guide/i004,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+005,RESEARCH,Astra announcement claims,https://www.trendcore.co.kr/guide/i005,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+006,KNOWLEDGE,Obsidian and Claude,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+007,KNOWLEDGE,claude-mem and manual memory,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+008,DESIGN,Presentation design system,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+009,RESEARCH,Historical expert perspective prompting,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+010,DEV,Claude command reference,https://www.trendcore.co.kr/guide/010,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+011,DEV,"Rules, skills, hooks, subagents",https://www.trendcore.co.kr/guide/011,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+012,DEV,prompt-spec,https://www.trendcore.co.kr/guide/012,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+013,DEV,intent.md and plan.md,https://www.trendcore.co.kr/guide/013,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+014,DEV,"ECC, Context7, Strix, vibe-check",https://www.trendcore.co.kr/guide/014,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+015,MEDIA,MiniMax H3 video model,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+016,RESEARCH,Study prompt techniques,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+017,RESEARCH,Video understanding and Gemini,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+018,RESEARCH,Agent Reach research setup,https://www.trendcore.co.kr/lab/agent-reach,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+019,BUSINESS,Product opportunities and metrics,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+020,MEDIA,Reference-based motion planning,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+021,MEDIA,Recordly demo video,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+022,MEDIA,Google Flow product video,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+023,CORE,FreeLLMAPI provider routing,https://www.trendcore.co.kr/guide/023,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+024,RESEARCH,Agent Reach data access,https://www.trendcore.co.kr/guide/024,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+025,DEV,Claude Code Mods,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+026,DEV,Codex CLI on Windows,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+027,CORE,Nerf Bench evaluation,https://www.trendcore.co.kr/guide/027,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+028,DESIGN,Design prototyping and sharing,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+029,MEDIA,Retro portrait prompting,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+030,PERSONAL,Voice-based language practice,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+031,CORE,CLI Anything app control,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+032,DESIGN,Impeccable,https://www.trendcore.co.kr/guide/032,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+033,KNOWLEDGE,claude-mem setup,https://www.trendcore.co.kr/guide/033,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+034,RESEARCH,Grok Bot trading claims,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+035,SECURITY,"Winora, security-audit, browser-skill",https://www.trendcore.co.kr/guide/035,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+036,MEDIA,OpenMontage,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+037,SNS,instagram-agent-skill,https://www.trendcore.co.kr/guide/037,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+038,MEDIA,Kling video model,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+039,DEV,mattpocock skills,https://www.trendcore.co.kr/guide/039,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+040,RESEARCH,Video transcripts and channel research,https://www.trendcore.co.kr/guide/040,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+041,BUSINESS,Free office AI tools,https://www.trendcore.co.kr/guide/kaltoe,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+042,KNOWLEDGE,Second brain setup,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+043,SECURITY,Personal data removal workflow,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+045,CORE,"Context7, GPT Researcher, LangGraph",https://www.trendcore.co.kr/guide/045,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+046,DEV,CLAUDE.md coding rules,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+047,CORE,Arena multi-agent review,https://www.trendcore.co.kr/guide/047,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+048,CORE,Court Skill adversarial review,https://www.trendcore.co.kr/guide/048,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+049,MEDIA,Google AI tools overview,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+050,MEDIA,Reference-based video editing,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+052,SNS,"Instagram discovery, plan, script, captions",https://www.trendcore.co.kr/guide/052,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+053,DEV,Development tool bundle,https://www.trendcore.co.kr/guide/053,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+054,SECURITY,Watermark and provenance guidance,,https://www.trendcore.co.kr/lab,index_only,not_tested,not_verified
+055,CORE,Headroom and Task Observer,https://www.trendcore.co.kr/guide/055,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+056,MEDIA,ArtCraft,https://www.trendcore.co.kr/guide/056,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+057,DESIGN,Open Design,https://www.trendcore.co.kr/guide/057,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+058,MEDIA,Motion production and visual QA,https://www.trendcore.co.kr/guide/058,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+first-steps,SNS,Blog workflow basics,https://www.trendcore.co.kr/guide/first-steps,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified
+work30,BUSINESS,Office automation recipes,https://www.trendcore.co.kr/guide/work30,https://www.trendcore.co.kr/lab,individual_search_result,not_tested,not_verified

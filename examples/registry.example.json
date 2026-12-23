@@ -1,0 +1,28 @@
+{
+  "_note": "Synthetic example only. Real business data stays outside the repository (see harness_core/README_KO.md).",
+  "mode": "HOLD_READ_ONLY",
+  "policy": {
+    "no_paid_calls": true,
+    "no_unapproved_api_calls": true,
+    "no_credential_collection": true,
+    "no_external_publication": true,
+    "no_privilege_escalation": true,
+    "no_company_data_external_upload": true,
+    "no_naver_business": true
+  },
+  "state_model": ["PREPARED", "TESTED_SYNTHETIC", "INSTALLED_REPORTED", "EXECUTED", "VERIFIED", "BLOCKED", "UNKNOWN"],
+  "release_gates": [
+    "same-run input, actual execution, output and exit code",
+    "independent review",
+    "actual route and non-secret manifest hash",
+    "approved account and zero incremental cost",
+    "no duplicates",
+    "backup and rollback",
+    "owner approval"
+  ],
+  "units": [
+    {"id": "U01", "name": "Example Central", "kind": "unit", "scope": "control and QA", "route": "hourly :00", "external_connection": "not_tested"},
+    {"id": "U02", "name": "Example Research Lab", "kind": "unit", "scope": "offline evaluation", "route": null, "external_connection": "not_tested"},
+    {"id": "X01", "name": "Example Shared Module", "kind": "extension", "scope": "shared tooling", "route": null, "external_connection": "not_tested"}
+  ]
+}

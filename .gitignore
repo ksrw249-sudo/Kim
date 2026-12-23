@@ -1,0 +1,9 @@
+# Local HARNESS data: databases, snapshots and business records stay out of the repo.
+local/
+*.sqlite3
+*.db
+HARNESS_MASTER_SNAPSHOT_*/
+HARNESS_MASTER_SNAPSHOT_*.zip
+
+__pycache__/
+*.pyc

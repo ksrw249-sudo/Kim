@@ -1,0 +1,651 @@
+{
+  "project": "HARNESS_TRENDCORE_SKILL_INTAKE",
+  "version": "1.0",
+  "date": "2026-12-17",
+  "advertised_count": 57,
+  "visible_entries": 58,
+  "individual_search_results": 32,
+  "source_index": "https://www.trendcore.co.kr/lab",
+  "scope": "Index and research metadata, not downloaded third-party source or complete guide text. Search snapshot may be stale.",
+  "status": "RESEARCH_ONLY",
+  "policy": {
+    "auto_install": false,
+    "paid_calls": false,
+    "publish": false,
+    "production_change": false,
+    "require_license_review": true,
+    "require_approval": true
+  },
+  "guide_entries": [
+    {
+      "id": "001",
+      "category": "DEV",
+      "topic": "Claude rules, Superpowers, Chrome DevTools, memory, review",
+      "guide_url": "https://www.trendcore.co.kr/guide/001",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "002",
+      "category": "DESIGN",
+      "topic": "Awesome Design, image-to-code, Taste, agent browser, UI review",
+      "guide_url": "https://www.trendcore.co.kr/guide/002",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "003",
+      "category": "CORE",
+      "topic": "Ruflo orchestration",
+      "guide_url": "https://www.trendcore.co.kr/guide/003",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "004",
+      "category": "RESEARCH",
+      "topic": "AI revenue case study",
+      "guide_url": "https://www.trendcore.co.kr/guide/i004",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "005",
+      "category": "RESEARCH",
+      "topic": "Astra announcement claims",
+      "guide_url": "https://www.trendcore.co.kr/guide/i005",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "006",
+      "category": "KNOWLEDGE",
+      "topic": "Obsidian and Claude",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "007",
+      "category": "KNOWLEDGE",
+      "topic": "claude-mem and manual memory",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "008",
+      "category": "DESIGN",
+      "topic": "Presentation design system",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "009",
+      "category": "RESEARCH",
+      "topic": "Historical expert perspective prompting",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "010",
+      "category": "DEV",
+      "topic": "Claude command reference",
+      "guide_url": "https://www.trendcore.co.kr/guide/010",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "011",
+      "category": "DEV",
+      "topic": "Rules, skills, hooks, subagents",
+      "guide_url": "https://www.trendcore.co.kr/guide/011",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "012",
+      "category": "DEV",
+      "topic": "prompt-spec",
+      "guide_url": "https://www.trendcore.co.kr/guide/012",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "013",
+      "category": "DEV",
+      "topic": "intent.md and plan.md",
+      "guide_url": "https://www.trendcore.co.kr/guide/013",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "014",
+      "category": "DEV",
+      "topic": "ECC, Context7, Strix, vibe-check",
+      "guide_url": "https://www.trendcore.co.kr/guide/014",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "015",
+      "category": "MEDIA",
+      "topic": "MiniMax H3 video model",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "016",
+      "category": "RESEARCH",
+      "topic": "Study prompt techniques",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "017",
+      "category": "RESEARCH",
+      "topic": "Video understanding and Gemini",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "018",
+      "category": "RESEARCH",
+      "topic": "Agent Reach research setup",
+      "guide_url": "https://www.trendcore.co.kr/lab/agent-reach",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "019",
+      "category": "BUSINESS",
+      "topic": "Product opportunities and metrics",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "020",
+      "category": "MEDIA",
+      "topic": "Reference-based motion planning",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "021",
+      "category": "MEDIA",
+      "topic": "Recordly demo video",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "022",
+      "category": "MEDIA",
+      "topic": "Google Flow product video",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "023",
+      "category": "CORE",
+      "topic": "FreeLLMAPI provider routing",
+      "guide_url": "https://www.trendcore.co.kr/guide/023",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "024",
+      "category": "RESEARCH",
+      "topic": "Agent Reach data access",
+      "guide_url": "https://www.trendcore.co.kr/guide/024",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "025",
+      "category": "DEV",
+      "topic": "Claude Code Mods",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "026",
+      "category": "DEV",
+      "topic": "Codex CLI on Windows",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "027",
+      "category": "CORE",
+      "topic": "Nerf Bench evaluation",
+      "guide_url": "https://www.trendcore.co.kr/guide/027",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "028",
+      "category": "DESIGN",
+      "topic": "Design prototyping and sharing",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "029",
+      "category": "MEDIA",
+      "topic": "Retro portrait prompting",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "030",
+      "category": "PERSONAL",
+      "topic": "Voice-based language practice",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "031",
+      "category": "CORE",
+      "topic": "CLI Anything app control",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "032",
+      "category": "DESIGN",
+      "topic": "Impeccable",
+      "guide_url": "https://www.trendcore.co.kr/guide/032",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "033",
+      "category": "KNOWLEDGE",
+      "topic": "claude-mem setup",
+      "guide_url": "https://www.trendcore.co.kr/guide/033",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "034",
+      "category": "RESEARCH",
+      "topic": "Grok Bot trading claims",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "035",
+      "category": "SECURITY",
+      "topic": "Winora, security-audit, browser-skill",
+      "guide_url": "https://www.trendcore.co.kr/guide/035",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "036",
+      "category": "MEDIA",
+      "topic": "OpenMontage",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "037",
+      "category": "SNS",
+      "topic": "instagram-agent-skill",
+      "guide_url": "https://www.trendcore.co.kr/guide/037",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "038",
+      "category": "MEDIA",
+      "topic": "Kling video model",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "039",
+      "category": "DEV",
+      "topic": "mattpocock skills",
+      "guide_url": "https://www.trendcore.co.kr/guide/039",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "040",
+      "category": "RESEARCH",
+      "topic": "Video transcripts and channel research",
+      "guide_url": "https://www.trendcore.co.kr/guide/040",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "041",
+      "category": "BUSINESS",
+      "topic": "Free office AI tools",
+      "guide_url": "https://www.trendcore.co.kr/guide/kaltoe",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "042",
+      "category": "KNOWLEDGE",
+      "topic": "Second brain setup",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "043",
+      "category": "SECURITY",
+      "topic": "Personal data removal workflow",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "045",
+      "category": "CORE",
+      "topic": "Context7, GPT Researcher, LangGraph",
+      "guide_url": "https://www.trendcore.co.kr/guide/045",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "046",
+      "category": "DEV",
+      "topic": "CLAUDE.md coding rules",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "047",
+      "category": "CORE",
+      "topic": "Arena multi-agent review",
+      "guide_url": "https://www.trendcore.co.kr/guide/047",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "048",
+      "category": "CORE",
+      "topic": "Court Skill adversarial review",
+      "guide_url": "https://www.trendcore.co.kr/guide/048",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "049",
+      "category": "MEDIA",
+      "topic": "Google AI tools overview",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "050",
+      "category": "MEDIA",
+      "topic": "Reference-based video editing",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "052",
+      "category": "SNS",
+      "topic": "Instagram discovery, plan, script, captions",
+      "guide_url": "https://www.trendcore.co.kr/guide/052",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "053",
+      "category": "DEV",
+      "topic": "Development tool bundle",
+      "guide_url": "https://www.trendcore.co.kr/guide/053",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "054",
+      "category": "SECURITY",
+      "topic": "Watermark and provenance guidance",
+      "guide_url": null,
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "index_only",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "055",
+      "category": "CORE",
+      "topic": "Headroom and Task Observer",
+      "guide_url": "https://www.trendcore.co.kr/guide/055",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "056",
+      "category": "MEDIA",
+      "topic": "ArtCraft",
+      "guide_url": "https://www.trendcore.co.kr/guide/056",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "057",
+      "category": "DESIGN",
+      "topic": "Open Design",
+      "guide_url": "https://www.trendcore.co.kr/guide/057",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "058",
+      "category": "MEDIA",
+      "topic": "Motion production and visual QA",
+      "guide_url": "https://www.trendcore.co.kr/guide/058",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "first-steps",
+      "category": "SNS",
+      "topic": "Blog workflow basics",
+      "guide_url": "https://www.trendcore.co.kr/guide/first-steps",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    },
+    {
+      "id": "work30",
+      "category": "BUSINESS",
+      "topic": "Office automation recipes",
+      "guide_url": "https://www.trendcore.co.kr/guide/work30",
+      "index_url": "https://www.trendcore.co.kr/lab",
+      "evidence": "individual_search_result",
+      "installation": "not_tested",
+      "license": "not_verified"
+    }
+  ],
+  "upstream_candidates": {
+    "Superpowers": "https://github.com/obra/superpowers",
+    "Chrome DevTools": "https://developer.chrome.com/docs/devtools/agents/get-started",
+    "Cloudflare security audit": "https://github.com/cloudflare/security-audit-skill",
+    "Matt Pocock skills": "https://github.com/mattpocock/skills",
+    "Court Skill": "https://github.com/alexyc9381/court-skill",
+    "Claude Video": "https://github.com/bradautomates/claude-video",
+    "Addy Osmani agent skills": "https://github.com/addyosmani/agent-skills"
+  },
+  "duplicate_candidates": [
+    [
+      "001",
+      "053"
+    ],
+    [
+      "007",
+      "033"
+    ],
+    [
+      "006",
+      "042"
+    ],
+    [
+      "014",
+      "045",
+      "053"
+    ],
+    [
+      "017",
+      "040"
+    ],
+    [
+      "018",
+      "024"
+    ],
+    [
+      "037",
+      "052"
+    ],
+    [
+      "002",
+      "032",
+      "057"
+    ],
+    [
+      "020",
+      "050",
+      "058"
+    ]
+  ]
+}
